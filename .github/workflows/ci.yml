@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: musicgo-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CGO_ENABLED: '0'
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Check formatting and whitespace
+        run: |
+          unformatted="$(gofmt -s -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            printf 'Unformatted Go files:\n%s\n' "$unformatted" >&2
+            exit 1
+          fi
+          git diff --check
+      - name: Verify Go modules and static analysis
+        run: |
+          go mod verify
+          go vet ./...
+          go vet -tags mygo_noinspector ./...
+      - name: Lint GitHub workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: Cross-build all six desktop targets
+        run: |
+          mkdir -p build/ci
+          for target in linux/amd64 linux/arm64 windows/amd64 windows/arm64 darwin/amd64 darwin/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            ext=""
+            if [ "$os" = "windows" ]; then
+              ext=".exe"
+            fi
+            out="build/ci/musicgo-$os-$arch$ext"
+            GOOS="$os" GOARCH="$arch" go build -trimpath -tags mygo_noinspector -ldflags "-s -w" -o "$out" ./cmd/musicgo
+            test -s "$out"
+          done
+      - name: Verify binary headers for all six targets
+        run: |
+          python3 - <<'PY'
+          import json, struct
+
+          min_ver = tuple(int(x) for x in json.load(open("mygo.json"))["macos"]["minimumSystemVersion"].split("."))
+          while len(min_ver) < 3:
+              min_ver = (*min_ver, 0)
+          expected_minos = (min_ver[0] << 16) | (min_ver[1] << 8) | min_ver[2]
+
+          for arch, expected_machine in (("amd64", 62), ("arm64", 183)):
+              with open(f"build/ci/musicgo-linux-{arch}", "rb") as f:
+                  hdr = f.read(64)
+              assert hdr[:4] == b"\x7fELF" and hdr[4] == 2 and hdr[5] == 1, f"invalid ELF header for linux/{arch}"
+              machine = struct.unpack_from("<H", hdr, 18)[0]
+              assert machine == expected_machine, f"linux/{arch} e_machine={machine}, want {expected_machine}"
+
+          for arch, expected_machine in (("amd64", 0x8664), ("arm64", 0xAA64)):
+              with open(f"build/ci/musicgo-windows-{arch}.exe", "rb") as f:
+                  data = f.read(4096)
+              assert data[:2] == b"MZ", f"invalid DOS header for windows/{arch}"
+              pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+              assert data[pe_off:pe_off+4] == b"PE\x00\x00", f"invalid PE signature for windows/{arch}"
+              machine = struct.unpack_from("<H", data, pe_off + 4)[0]
+              assert machine == expected_machine, f"windows/{arch} PE machine={hex(machine)}, want {hex(expected_machine)}"
+
+          for arch, expected_cpu in (("amd64", 0x01000007), ("arm64", 0x0100000C)):
+              with open(f"build/ci/musicgo-darwin-{arch}", "rb") as f:
+                  data = f.read(65536)
+              magic, cputype, _, _, ncmds, sizeofcmds, _ = struct.unpack_from("<IIIIIII", data, 0)
+              assert magic == 0xFEEDFACF, f"invalid Mach-O magic for darwin/{arch}: {hex(magic)}"
+              assert cputype == expected_cpu, f"darwin/{arch} cputype={hex(cputype)}, want {hex(expected_cpu)}"
+              off = 32
+              found_minos = None
+              for _ in range(ncmds):
+                  cmd, cmdsize = struct.unpack_from("<II", data, off)
+                  if cmd == 0x32:  # LC_BUILD_VERSION
+                      platform, minos, sdk, _ = struct.unpack_from("<IIII", data, off + 8)
+                      assert platform == 1, f"darwin/{arch} platform={platform}, want 1 (macOS)"
+                      found_minos = minos
+                      break
+                  off += cmdsize
+              assert found_minos == expected_minos, (
+                  f"darwin/{arch} LC_BUILD_VERSION minos={hex(found_minos or 0)}, want {hex(expected_minos)}"
+              )
+          PY

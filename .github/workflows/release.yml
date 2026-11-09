@@ -20,21 +20,65 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - id: version
-        name: Validate release version
+        name: Validate release version, tag, and commit lineage
         run: |
           python3 - <<'PY'
-          import json, os, re
-          version = json.load(open("mygo.json"))["version"]
+          import json, os, re, subprocess
+
+          cfg = json.load(open("mygo.json"))
+          version = cfg["version"]
           if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
               raise SystemExit("mygo.json must contain a stable major.minor.patch version")
+
           ref = os.environ["GITHUB_REF"]
-          if ref.startswith("refs/tags/") and ref != f"refs/tags/v{version}":
-              raise SystemExit("Tag and mygo.json version must match")
+          sha = os.environ["GITHUB_SHA"]
+          repo = os.environ["GH_REPO"]
+          tag = f"v{version}"
+
+          if ref.startswith("refs/tags/") and ref != f"refs/tags/{tag}":
+              raise SystemExit(f"Tag {ref} and mygo.json version {version} must match")
+
+          def resolve_commit(obj_sha: str) -> str:
+              res = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/commits/{obj_sha}", "--jq", ".sha"],
+                  capture_output=True, text=True, check=True,
+              )
+              return res.stdout.strip()
+
+          tag_ref = subprocess.run(
+              ["gh", "api", f"repos/{repo}/git/ref/tags/{tag}"],
+              capture_output=True, text=True,
+          )
+          if tag_ref.returncode == 0:
+              tag_obj = json.loads(tag_ref.stdout)["object"]["sha"]
+              tag_commit = resolve_commit(tag_obj)
+              if tag_commit != sha:
+                  raise SystemExit(
+                      f"Tag {tag} already points to {tag_commit}, cannot release from {sha}; bump mygo.json version"
+                  )
+
+          rel = subprocess.run(
+              ["gh", "release", "view", tag, "--json", "isDraft,targetCommitish"],
+              capture_output=True, text=True,
+          )
+          if rel.returncode == 0:
+              state = json.loads(rel.stdout)
+              if not state["isDraft"]:
+                  raise SystemExit(f"Release {tag} is already published; bump mygo.json version")
+              target_commit = resolve_commit(state["targetCommitish"])
+              if target_commit != sha:
+                  raise SystemExit(
+                      f"Draft release {tag} targets {target_commit}, cannot resume from {sha}"
+                  )
+
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write(f"version={version}\n")
           PY
@@ -56,19 +100,129 @@ jobs:
     env:
       CGO_ENABLED: '0'
       TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.prepare.outputs.version }}
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
       - name: Package native application
         run: go run github.com/egoist/mygo/cmd/mygo build -platform "$TARGET"
+      - name: Verify native binary and package metadata
+        run: |
+          python3 - <<'PY'
+          import json, os, plistlib, struct, subprocess, tarfile
+
+          cfg = json.load(open("mygo.json"))
+          version = os.environ["VERSION"]
+          target = os.environ["TARGET"]
+          goos, arch = target.split("/")
+          directory = f"build/{goos}-{arch}"
+
+          if goos == "windows":
+              exe_path = f"{directory}/{cfg['name']}.exe"
+              setup_path = f"{directory}/{cfg['slug']}-setup-{version}-{arch}.exe"
+              assert os.path.getsize(setup_path) > 0, f"empty installer: {setup_path}"
+              with open(exe_path, "rb") as f:
+                  data = f.read(4096)
+              assert data[:2] == b"MZ", "missing MZ header"
+              pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+              assert data[pe_off:pe_off+4] == b"PE\x00\x00", "missing PE signature"
+              machine = struct.unpack_from("<H", data, pe_off + 4)[0]
+              expected_machine = 0x8664 if arch == "amd64" else 0xAA64
+              assert machine == expected_machine, f"PE machine={hex(machine)}, want {hex(expected_machine)}"
+              opt_off = pe_off + 24
+              pe_magic = struct.unpack_from("<H", data, opt_off)[0]
+              assert pe_magic == 0x20B, f"expected PE32+ (0x20b), got {hex(pe_magic)}"
+              subsystem = struct.unpack_from("<H", data, opt_off + 68)[0]
+              assert subsystem == 2, f"expected IMAGE_SUBSYSTEM_WINDOWS_GUI (2), got {subsystem}"
+
+          elif goos == "darwin":
+              app_dir = f"{directory}/{cfg['name']}.app"
+              bin_path = f"{app_dir}/Contents/MacOS/{cfg['name']}"
+              plist_path = f"{app_dir}/Contents/Info.plist"
+              dmg_path = f"{directory}/{cfg['slug']}-{version}-{arch}.dmg"
+              assert os.path.getsize(dmg_path) > 0, f"empty DMG: {dmg_path}"
+
+              with open(plist_path, "rb") as f:
+                  plist = plistlib.load(f)
+              assert plist.get("CFBundleIdentifier") == cfg["identifier"], "CFBundleIdentifier mismatch"
+              assert plist.get("CFBundleShortVersionString") == version, "CFBundleShortVersionString mismatch"
+              assert plist.get("LSMinimumSystemVersion") == cfg["macos"]["minimumSystemVersion"], (
+                  f"LSMinimumSystemVersion={plist.get('LSMinimumSystemVersion')}, want {cfg['macos']['minimumSystemVersion']}"
+              )
+
+              min_parts = [int(x) for x in cfg["macos"]["minimumSystemVersion"].split(".")]
+              while len(min_parts) < 3:
+                  min_parts.append(0)
+              expected_minos = (min_parts[0] << 16) | (min_parts[1] << 8) | min_parts[2]
+              expected_cpu = 0x01000007 if arch == "amd64" else 0x0100000C
+
+              with open(bin_path, "rb") as f:
+                  data = f.read(65536)
+              magic, cputype, _, _, ncmds, _, _ = struct.unpack_from("<IIIIIII", data, 0)
+              assert magic == 0xFEEDFACF, f"invalid Mach-O magic {hex(magic)}"
+              assert cputype == expected_cpu, f"Mach-O cputype={hex(cputype)}, want {hex(expected_cpu)}"
+              off = 32
+              found_minos = None
+              for _ in range(ncmds):
+                  cmd, cmdsize = struct.unpack_from("<II", data, off)
+                  if cmd == 0x32:
+                      platform, minos, _, _ = struct.unpack_from("<IIII", data, off + 8)
+                      assert platform == 1, f"unexpected Mach-O platform {platform}"
+                      found_minos = minos
+                      break
+                  off += cmdsize
+              assert found_minos == expected_minos, (
+                  f"Mach-O LC_BUILD_VERSION minos={hex(found_minos or 0)}, want {hex(expected_minos)}"
+              )
+
+              subprocess.run(["codesign", "--verify", "--deep", "--strict", app_dir], check=True)
+              sig_info = subprocess.run(
+                  ["codesign", "-dv", app_dir], capture_output=True, text=True, check=True
+              ).stderr
+              assert f"Identifier={cfg['identifier']}" in sig_info, f"unexpected codesign info:\n{sig_info}"
+
+          elif goos == "linux":
+              bin_path = f"{directory}/{cfg['slug']}"
+              deb_path = f"{directory}/{cfg['slug']}_{version}_{arch}.deb"
+              tar_path = f"{directory}/{cfg['slug']}-{version}-linux-{arch}.tar.gz"
+              assert os.path.getsize(deb_path) > 0, f"empty DEB: {deb_path}"
+              assert os.path.getsize(tar_path) > 0, f"empty tarball: {tar_path}"
+
+              with open(bin_path, "rb") as f:
+                  hdr = f.read(64)
+              assert hdr[:4] == b"\x7fELF" and hdr[4] == 2 and hdr[5] == 1, "invalid ELF64 header"
+              machine = struct.unpack_from("<H", hdr, 18)[0]
+              expected_machine = 62 if arch == "amd64" else 183
+              assert machine == expected_machine, f"ELF e_machine={machine}, want {expected_machine}"
+
+              ctl = subprocess.run(
+                  ["dpkg-deb", "-f", deb_path], capture_output=True, text=True, check=True
+              ).stdout
+              fields = {}
+              for line in ctl.splitlines():
+                  if ":" in line and not line.startswith(" "):
+                      k, v = line.split(":", 1)
+                      fields[k.strip()] = v.strip()
+              assert fields.get("Package") == cfg["slug"], f"DEB Package={fields.get('Package')}"
+              assert fields.get("Version") == version, f"DEB Version={fields.get('Version')}"
+              assert fields.get("Architecture") == arch, f"DEB Architecture={fields.get('Architecture')}"
+              depends = fields.get("Depends", "")
+              for dep in cfg["linux"]["depends"]:
+                  assert dep in depends, f"missing DEB dependency {dep!r} in {depends!r}"
+
+              with tarfile.open(tar_path, "r:gz") as tf:
+                  names = set(tf.getnames())
+              for req in (cfg["slug"], "install.sh", "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md"):
+                  assert any(n == req or n.endswith(f"/{req}") for n in names), f"missing {req} in {tar_path}"
+          PY
       - name: Collect installers
         run: |
           directory="build/${TARGET/\//-}"
@@ -78,7 +232,7 @@ jobs:
             darwin/*) cp "$directory"/*.dmg assets/ ;;
             linux/*) cp "$directory"/*.deb "$directory"/*.tar.gz assets/ ;;
           esac
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: musicgo-${{ strategy.job-index }}
           path: assets/*
@@ -95,31 +249,104 @@ jobs:
       GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: musicgo-*
           path: assets
           merge-multiple: true
-      - name: Verify packages and create checksums
+      - name: Verify packages, DEB metadata, and create checksums
         working-directory: assets
         run: |
-          for arch in amd64 arm64; do
-            test -s "musicgo-setup-$VERSION-$arch.exe"
-            test -s "musicgo-$VERSION-$arch.dmg"
-            test -s "musicgo_${VERSION}_$arch.deb"
-            test -s "musicgo-$VERSION-linux-$arch.tar.gz"
-          done
+          python3 - <<'PY'
+          import json, os, subprocess, tarfile
+
+          cfg = json.load(open("../mygo.json"))
+          version = os.environ["VERSION"]
+          assert version == cfg["version"], f"version mismatch: {version} != {cfg['version']}"
+
+          for arch in ("amd64", "arm64"):
+              exe = f"musicgo-setup-{version}-{arch}.exe"
+              dmg = f"musicgo-{version}-{arch}.dmg"
+              deb = f"musicgo_{version}_{arch}.deb"
+              tgz = f"musicgo-{version}-linux-{arch}.tar.gz"
+              for fn in (exe, dmg, deb, tgz):
+                  assert os.path.getsize(fn) > 0, f"missing or empty asset: {fn}"
+
+              with open(exe, "rb") as f:
+                  assert f.read(2) == b"MZ", f"{exe} is not a valid PE executable"
+
+              ctl = subprocess.run(
+                  ["dpkg-deb", "-f", deb], capture_output=True, text=True, check=True
+              ).stdout
+              assert f"Package: {cfg['slug']}" in ctl, f"{deb} missing Package header"
+              assert f"Version: {version}" in ctl, f"{deb} missing Version header"
+              assert f"Architecture: {arch}" in ctl, f"{deb} missing Architecture: {arch}"
+              for dep in cfg["linux"]["depends"]:
+                  assert dep in ctl, f"{deb} missing dependency {dep}"
+
+              with tarfile.open(tgz, "r:gz") as tf:
+                  members = {m.name.lstrip("./"): m for m in tf.getmembers()}
+                  bin_member = next((m for k, m in members.items() if k == cfg["slug"] or k.endswith(f"/{cfg['slug']}")), None)
+                  assert bin_member is not None, f"{tgz} missing {cfg['slug']} binary"
+                  hdr = tf.extractfile(bin_member).read(64)
+                  expected_machine = 62 if arch == "amd64" else 183
+                  assert hdr[:4] == b"\x7fELF" and int.from_bytes(hdr[18:20], "little") == expected_machine, (
+                      f"{tgz} ELF architecture mismatch for {arch}"
+                  )
+          PY
           sha256sum -- * > SHA256SUMS
       - name: Publish complete release
         run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+
+          version = os.environ["VERSION"]
+          sha = os.environ["GITHUB_SHA"]
+          repo = os.environ["GH_REPO"]
+          tag = f"v{version}"
+
+          def resolve_commit(obj_sha: str) -> str:
+              res = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/commits/{obj_sha}", "--jq", ".sha"],
+                  capture_output=True, text=True, check=True,
+              )
+              return res.stdout.strip()
+
+          tag_ref = subprocess.run(
+              ["gh", "api", f"repos/{repo}/git/ref/tags/{tag}"],
+              capture_output=True, text=True,
+          )
+          if tag_ref.returncode == 0:
+              tag_obj = json.loads(tag_ref.stdout)["object"]["sha"]
+              tag_commit = resolve_commit(tag_obj)
+              assert tag_commit == sha, f"Tag {tag} points to {tag_commit}, expected {sha}"
+
+          rel = subprocess.run(
+              ["gh", "release", "view", tag, "--json", "isDraft,targetCommitish"],
+              capture_output=True, text=True,
+          )
+          if rel.returncode == 0:
+              state = json.loads(rel.stdout)
+              assert state["isDraft"], f"Release {tag} is already published; bump mygo.json version"
+              target_commit = resolve_commit(state["targetCommitish"])
+              assert target_commit == sha, (
+                  f"Draft release {tag} targets {target_commit}, refusing to upload artifacts from {sha}"
+              )
+          else:
+              subprocess.run(
+                  [
+                      "gh", "release", "create", tag,
+                      "--target", sha,
+                      "--title", f"MusicGo {tag}",
+                      "--notes-file", ".github/RELEASE_NOTES.md",
+                      "--draft",
+                  ],
+                  check=True,
+              )
+          PY
           tag="v$VERSION"
-          if gh release view "$tag" --json isDraft > release-state.json; then
-            python3 -c 'import json; assert json.load(open("release-state.json"))["isDraft"], "Release is already published; bump mygo.json version"'
-          else
-            gh release create "$tag" --target "$GITHUB_SHA" --title "MusicGo $tag" --notes-file .github/RELEASE_NOTES.md --draft
-          fi
           gh release upload "$tag" assets/* --clobber
           gh release edit "$tag" --draft=false --latest
