@@ -169,6 +169,7 @@ func main() {
 		var offBeforeQuit, offWindowClose func()
 		cleanExit := func() {
 			exitOnce.Do(func() {
+				app.SetUpdater(nil)
 				app.SetInvalidate(nil)
 				if app.Images != nil {
 					app.Images.SetInvalidate(nil)
@@ -212,18 +213,19 @@ func main() {
 		visible.Store(mainWindow.IsVisible())
 		mainWindow.OnShow(func() {
 			visible.Store(true)
+			app.NotifyWindowState()
 			mainWindow.Invalidate()
 		})
 		mainWindow.OnHide(func() { visible.Store(false) })
-		invalidate := func() {
+		updater := func(fn func()) {
+			mainWindow.Update(fn)
+		}
+		app.SetUpdater(updater)
+		app.SetInvalidate(func() {
 			if visible.Load() {
 				mainWindow.Invalidate()
 			}
-		}
-		app.SetInvalidate(invalidate)
-		if app.Images != nil {
-			app.Images.SetInvalidate(invalidate)
-		}
+		})
 
 		app.OnMin = func() {
 			mainWindow.Minimize()
@@ -259,14 +261,10 @@ func main() {
 		// that changes.
 		app.IsMaximized = mainWindow.IsMaximized
 		app.IsFullScreen = mainWindow.IsFullScreen
-		mainWindow.OnMaximize(func() {
-			app.RequestRedraw()
-		})
-		mainWindow.OnUnmaximize(func() {
-			app.RequestRedraw()
-		})
-		mainWindow.OnEnterFullScreen(app.RequestRedraw)
-		mainWindow.OnLeaveFullScreen(app.RequestRedraw)
+		mainWindow.OnMaximize(app.NotifyWindowState)
+		mainWindow.OnUnmaximize(app.NotifyWindowState)
+		mainWindow.OnEnterFullScreen(app.NotifyWindowState)
+		mainWindow.OnLeaveFullScreen(app.NotifyWindowState)
 
 		// The global shortcuts work while the window is in the background.
 		// The desktop binds them, which may ask the user to confirm them

@@ -7,6 +7,7 @@ import (
 	"image"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -39,6 +40,9 @@ type ImageCache struct {
 	diskDir    string
 	diskMu     sync.Mutex
 	Invalidate func()
+	updater    func(func())
+	ver        *ui.Signal[uint64]
+	bumpQueued atomic.Bool
 	ctx        context.Context
 	cancel     context.CancelFunc
 	closed     bool
@@ -77,11 +81,25 @@ func NewImageCache(invalidate func()) *ImageCache {
 		loading:    make(map[string]bool),
 		failures:   make(map[string]time.Time),
 		Invalidate: invalidate,
+		ver:        ui.NewSignal[uint64](0),
 		client: &http.Client{
 			Timeout: 6 * time.Second, Transport: http.DefaultTransport.(*http.Transport).Clone(),
 		},
 	}
 }
+
+// SetUpdater wires main-thread batched signal updates so image bindings re-run when bitmaps load.
+func (ic *ImageCache) SetUpdater(fn func(func())) {
+	ic.mu.Lock()
+	ic.updater = fn
+	ic.mu.Unlock()
+	if fn != nil && ic.bumpQueued.Swap(false) {
+		ic.notifyLoaded()
+	}
+}
+
+// Version returns the signal bumped whenever a decoded image or backdrop becomes available.
+func (ic *ImageCache) Version() *ui.Signal[uint64] { return ic.ver }
 
 // SetInvalidate sets the function that draws the interface again, when a
 // picture has been fetched.
@@ -91,14 +109,29 @@ func (ic *ImageCache) SetInvalidate(fn func()) {
 	ic.mu.Unlock()
 }
 
-// invalidateFunc returns the function that draws the interface again.
-func (ic *ImageCache) invalidateFunc() func() {
+// notifyLoaded coalesces image-ready notifications onto the UI thread.
+func (ic *ImageCache) notifyLoaded() {
 	ic.mu.Lock()
-	defer ic.mu.Unlock()
 	if ic.closed {
-		return nil
+		ic.mu.Unlock()
+		return
 	}
-	return ic.Invalidate
+	updater := ic.updater
+	inv := ic.Invalidate
+	ic.mu.Unlock()
+
+	if updater != nil {
+		if ic.bumpQueued.CompareAndSwap(false, true) {
+			updater(func() {
+				ic.bumpQueued.Store(false)
+				ic.ver.Set(ic.ver.Peek() + 1)
+			})
+		}
+		return
+	}
+	if inv != nil {
+		inv()
+	}
 }
 
 // Close runs off the UI thread. Marking closed under mu prevents a new Add
@@ -107,6 +140,7 @@ func (ic *ImageCache) Close() {
 	ic.mu.Lock()
 	ic.closed = true
 	ic.Invalidate = nil
+	ic.updater = nil
 	ic.mu.Unlock()
 	ic.cancel()
 	ic.tasks.Wait()
@@ -131,17 +165,25 @@ func (ic *ImageCache) beginLoad() bool {
 func (ic *ImageCache) finishLoad() {
 	defer ic.tasks.Done()
 	<-ic.loads
-	// Release capacity before redraw: visible images that were skipped must
-	// be able to claim the slot even when this was the last active load.
-	if fn := ic.invalidateFunc(); fn != nil {
-		fn()
-	}
+	ic.notifyLoaded()
 }
 
 // Get returns the decoded *ui.Bitmap if already cached, or initiates background loading.
-// A picture that shows again becomes the most recently shown one, so that a
-// page full of covers does not crowd out the cover of the song that plays.
+// While loading, it reads the image cache version signal so reactive bindings re-run once decoded.
 func (ic *ImageCache) Get(rawURL string) *ui.Bitmap {
+	bm := ic.getNoTrack(rawURL)
+	if bm == nil && rawURL != "" && ic.ver != nil {
+		_ = ic.ver.Get()
+	}
+	return bm
+}
+
+// Peek returns the cached *ui.Bitmap (or starts loading) without subscribing to reactive signals.
+func (ic *ImageCache) Peek(rawURL string) *ui.Bitmap {
+	return ic.getNoTrack(rawURL)
+}
+
+func (ic *ImageCache) getNoTrack(rawURL string) *ui.Bitmap {
 	if rawURL == "" {
 		return nil
 	}
@@ -241,11 +283,15 @@ func (ic *ImageCache) Get(rawURL string) *ui.Bitmap {
 
 // GetBackdrop shares the cover's load, lifetime and LRU protection.
 func (ic *ImageCache) GetBackdrop(rawURL string) *ui.Bitmap {
-	return ic.getEffect(rawURL)
+	bm := ic.getEffect(rawURL)
+	if bm == nil && rawURL != "" && ic.ver != nil {
+		_ = ic.ver.Get()
+	}
+	return bm
 }
 
 func (ic *ImageCache) getEffect(rawURL string) *ui.Bitmap {
-	bm := ic.Get(rawURL)
+	bm := ic.getNoTrack(rawURL)
 	if bm == nil {
 		return nil
 	}

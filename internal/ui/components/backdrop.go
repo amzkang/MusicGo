@@ -1,6 +1,7 @@
 package components
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"musicgo/internal/ui/theme"
 )
@@ -21,8 +22,8 @@ func DrawArtworkBackdrop(p *ui.Painter, r ui.Rect, th *theme.Theme, bitmap *ui.B
 }
 
 // Solid surfaces preserve the monochrome palette independently of desktop blur.
-func SidebarSurface(th *theme.Theme) ui.Color { return opaque(th.SidebarBg) }
-func ContentSurface(th *theme.Theme) ui.Color { return opaque(th.PanelBg) }
-func HeaderSurface(th *theme.Theme) ui.Color  { return opaque(th.HeaderBg) }
-func PlaybarSurface(th *theme.Theme) ui.Color { return opaque(th.PlayBarBg) }
-func opaque(color ui.Color) ui.Color          { return ui.RGBA(color.R, color.G, color.B, 1) }
+func SidebarSurface(th *theme.Theme) s.Color { return opaque(th.SidebarBg) }
+func ContentSurface(th *theme.Theme) s.Color { return opaque(th.PanelBg) }
+func HeaderSurface(th *theme.Theme) s.Color  { return opaque(th.HeaderBg) }
+func PlaybarSurface(th *theme.Theme) s.Color { return opaque(th.PlayBarBg) }
+func opaque(color s.Color) s.Color           { return s.RGBA(color.R, color.G, color.B, 1) }

@@ -1,66 +1,87 @@
 package views
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"musicgo/internal/ui/anim"
 )
 
 // choiceButton marks the current option without making it look disabled.
-func choiceButton(c *ui.Context, label string, selected bool) ui.Element {
-	t := c.Theme()
-	button := ui.Button(c, label).Cursor(ui.CursorPointer).TextColor(t.Text)
-	if selected {
-		button.TextColor(t.Accent).Border(1, t.Accent)
-	}
-	return button
+func choiceButton(label string, selected func() bool) ui.Element {
+	return ui.Button(label).Style(
+		s.Cursor(s.CursorPointer),
+		s.Dynamic(func() s.Attr {
+			if selected != nil && selected() {
+				return s.Of(s.TextColor(s.Palette.Accent), s.BorderWidth(1), s.BorderColor(s.Palette.Accent))
+			}
+			return s.TextColor(s.Palette.Text)
+		}),
+	)
 }
 
 // renderTabs builds the theme's tabs, with the pointer cursor on each tab.
-//
-// ui.Tabs draws the tabs itself, and the runtime gives a clickable element
-// the default cursor unless it sets one: a cursor on the row that holds the
-// tabs stops at each tab, which takes the clicks. So the tabs are built here
-// from TabsBase, with the theme's look, and each one sets its cursor.
-func renderTabs(c *ui.Context, selected *int, labels ...string) ui.Element {
+func renderTabs(selected *ui.Signal[int], labels ...string) ui.Element {
+	fns := make([]func() string, len(labels))
+	for i, l := range labels {
+		l := l
+		fns[i] = func() string { return l }
+	}
+	return renderTabsFunc(selected, fns...)
+}
+
+// renderTabsFunc builds tabs with reactive labels.
+func renderTabsFunc(selected *ui.Signal[int], labels ...func() string) ui.Element {
+	c := ui.Current()
 	t := c.Theme()
-	tabs := ui.TabsBase(c, selected, len(labels))
-	tabs.List.Wrap().MinHeight(40).Gap(t.Space(1))
+	tabs := ui.TabsBase(selected)
+	tabs.List.Style(s.Wrap(true), s.MinHeight(40), s.Gap(t.Space(1)))
 	tabs.List.Children(func() {
-		for i, label := range labels {
-			tab := tabs.Tab(i).
-				Padding(t.Space(2), t.Space(3)).
-				FocusRing(false).
-				Cursor(ui.CursorPointer)
-			on := i == *selected
-			col := t.Text
-			if on {
-				col = t.Accent
-			}
-			// The label comes up to the text color, and the line under the
-			// chosen tab fades in there and out from the tab chosen before,
-			// instead of jumping.
-			tab.TextColor(tab.AnimateColor("tab_text", col, anim.Quick))
-			if on {
-				tab.FontWeight(600)
-			}
-			underline := float32(0)
-			if on {
-				underline = 1
-			}
-			underline = tab.AnimateTo("tab_underline", underline, anim.Quick)
-			// The painter draws in frames that only paint, which the tab was
-			// not built in: what it draws there is read now.
-			focusVisible := tab.FocusVisible()
-			tab.DrawOver(func(p *ui.Painter, r ui.Rect) {
-				if underline > 0.01 {
-					in, h := t.Space(1.5), t.Space(0.5)
-					p.Fill(ui.Rect{X: r.X + in, Y: r.Y + r.H - h, W: r.W - 2*in, H: h}, t.Accent.Alpha(underline), h/2)
+		for i, labelFn := range labels {
+			i, labelFn := i, labelFn
+			isOn := ui.NewMemo(func() bool { return selected.Get() == i })
+			col := ui.AnimateColorTo(func() s.Color {
+				if isOn.Get() {
+					return c.Theme().Accent
 				}
-				if focusVisible {
-					p.FocusRing(r, [4]float32{t.Radius, t.Radius, t.Radius, t.Radius})
+				return c.Theme().Text
+			}, anim.Quick)
+			underline := ui.AnimateTo(func() float32 {
+				if isOn.Get() {
+					return 1
+				}
+				return 0
+			}, anim.Quick)
+
+			tab := tabs.Tab().
+				FocusRing(false).
+				Style(
+					s.Padding(t.Space(2), t.Space(3)),
+					s.Cursor(s.CursorPointer),
+					s.TextColor(col.Get),
+					s.Dynamic(func() s.Attr {
+						if isOn.Get() {
+							return s.FontWeight(600)
+						}
+						return s.FontWeight(s.Regular)
+					}),
+				)
+
+			tab.DrawOver(func(p *ui.Painter, r ui.Rect) {
+				u := underline.Peek()
+				if u > 0.01 {
+					in, h := t.Space(1.5), t.Space(0.5)
+					p.Fill(ui.Rect{X: r.X + in, Y: r.Y + r.H - h, W: r.W - 2*in, H: h}, c.Theme().Accent.Alpha(u), h/2)
+				}
+				if tab.FocusVisible() {
+					p.FocusRing(r, t.Radius)
 				}
 			})
-			tab.Children(func() { ui.Text(c, label).SingleLine() })
+			ui.Effect(func() {
+				_ = underline.Get()
+				_ = tab.FocusVisible()
+				tab.Repaint()
+			})
+			tab.Children(func() { ui.Text(labelFn).Style(s.SingleLine(true)) })
 		}
 	})
 	return tabs.List

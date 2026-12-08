@@ -214,8 +214,15 @@ func (s *HTTPStreamer) Read(p []byte) (int, error) {
 		}
 		if err != nil && err != io.EOF {
 			s.activeBody = nil
+			// 与中断路径一致地收掉本次流的子 context，否则每次读错误
+			// 都悬挂一个直到 Close 才能被回收的 cancel 闭包。
+			cancel := s.streamCancel
+			s.streamCancel = nil
 			s.mu.Unlock()
 			body.Close()
+			if cancel != nil {
+				cancel()
+			}
 			return n, err
 		}
 		s.mu.Unlock()

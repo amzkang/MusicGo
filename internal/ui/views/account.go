@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"musicgo/internal/download"
 	"musicgo/internal/player"
@@ -43,9 +44,7 @@ type AccountViewState struct {
 	preferred  string
 
 	// Scroll positions belong to the UI thread, independently of async data.
-	sheetsScroll ui.ScrollState
-	songsList    ui.ListState
-	listFor      string
+	sheetsScroll *ui.ScrollState
 }
 
 // accountSongs is one sheet's loaded pages.
@@ -58,7 +57,10 @@ type accountSongs struct {
 }
 
 func NewAccountViewState() *AccountViewState {
-	return &AccountViewState{songCache: map[string]*accountSongs{}}
+	return &AccountViewState{
+		songCache:    map[string]*accountSongs{},
+		sheetsScroll: ui.NewScrollState(),
+	}
 }
 
 // AccountChipData is the snapshot the header chip draws.
@@ -438,7 +440,6 @@ func (s *AccountViewState) loadSheetPage(ctx context.Context, seq uint64, pm *pl
 // RenderAccountLibrary draws the account mode of「我的音乐」: the logged-in
 // plugin's sheets on the home page, one sheet's songs once a sheet is open.
 func RenderAccountLibrary(
-	c *ui.Context,
 	th *theme.Theme,
 	state *AccountViewState,
 	eng *player.Engine,
@@ -446,107 +447,187 @@ func RenderAccountLibrary(
 	cm *store.ConfigManager,
 	st *store.Store,
 	dl *download.Manager,
+	sigs components.PlaybackSignals,
 	getImage func(string) *ui.Bitmap,
 	invalidate func(),
 ) {
+	if state.sheetsScroll == nil {
+		state.sheetsScroll = ui.NewScrollState()
+	}
 	state.MaybeRefresh(pm, cm, invalidate)
-	chip := state.Chip()
-	if chip == nil {
-		ui.Column(c).Fill().Center().Gap(10).Children(func() {
-			ui.Icon(c, icons.Headphone).Size(32, 32).TextColor(th.TextMuted)
-			ui.Text(c, "账号未登录").FontSize(14).TextColor(th.TextMain)
-			ui.Text(c, "在插件管理中扫码登录后，这里显示云端歌单").FontSize(12).TextColor(th.TextSub)
-		})
-		return
+	ui.Effect(func() {
+		if sigs.DataVer != nil {
+			_ = sigs.DataVer.Get()
+		}
+		state.MaybeRefresh(pm, cm, invalidate)
+	})
+
+	type acctMode struct {
+		loggedIn bool
+		selected string
 	}
-
-	if state.HasOpenSheet() {
-		renderAccountSheet(c, th, state, chip, eng, pm, st, dl, getImage, invalidate)
-		return
-	}
-	renderAccountSheetsHome(c, th, state, chip, pm, getImage, invalidate)
-}
-
-func renderAccountSheetsHome(c *ui.Context, th *theme.Theme, state *AccountViewState, chip *AccountChipData, pm *plugin.Manager, getImage func(string) *ui.Bitmap, invalidate func()) {
-	sheets, done, errMsg := state.SheetsSnapshot()
-	ui.Scroll(c.Key("acct_sheets")).TrackScroll(&state.sheetsScroll).Fill().Padding(24, components.PagePadding(c), 32, components.PagePadding(c)).Gap(18).Children(func() {
-		ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Center).Children(func() {
-			avatar := ui.Box(c).Size(64, 64).Shrink(0).Radius(32).Background(th.CardBg).Border(1, th.Border).Center()
-			avatar.Children(func() {
-				if bm := getImage(chip.Avatar); bm != nil {
-					ui.Image(c, bm).Size(64, 64).Radius(32).Fit(ui.Cover)
-					return
-				}
-				if bm := getImage(chip.Logo); bm != nil {
-					avatar.Radius(16)
-					ui.Image(c, bm).Size(64, 64).Radius(16).Fit(ui.Contain)
-					return
-				}
-				ui.Icon(c, icons.Headphone).Size(30, 30).TextColor(th.TextSub)
-			})
-			ui.Column(c).Grow(1).MinWidth(0).Gap(8).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
-					components.PageTitle(c, th, chip.Nickname).Grow(1)
-				})
-				sub := fmt.Sprintf("云端歌单 %d 个", len(sheets))
-				if chip.VipLabel != "" {
-					sub += " · " + chip.VipLabel
-				}
-				ui.Text(c, sub).FontSize(12).TextColor(th.TextMuted)
-			})
-		})
-
-		if errMsg != "" {
-			ui.Text(c, errMsg).FontSize(13).TextColor(th.Danger)
+	ui.DynamicOn(func() acctMode {
+		if sigs.DataVer != nil {
+			_ = sigs.DataVer.Get()
 		}
-		if !done && errMsg == "" {
-			ui.Text(c, "正在加载歌单...").FontSize(13).TextColor(th.TextSub)
+		chip := state.Chip()
+		if chip == nil {
+			return acctMode{}
 		}
-		if done && len(sheets) == 0 {
-			components.EmptyState(c, th, icons.Playlist, "账号里还没有歌单")
-		} else if len(sheets) > 0 {
-			ui.Grid(c).FillWidth().Columns(max(1, min(3, int((components.PageContentWidth(c)+16)/208)))).Gap(16).Children(func() {
-				for _, sheet := range sheets {
-					sheet := sheet
-					card := ui.Column(c.Key("acct_sheet_"+sheet.ID)).Label("歌单卡片："+sheet.Title).
-						MinWidth(0).Padding(16).Gap(12).
-						Background(th.CardBg).Border(1, th.Border).Radius(12).
-						Cursor(ui.CursorPointer)
-					if card.Hovered() {
-						card.Background(th.HoverBg)
-					}
-					card.Children(func() {
-						cover := ui.Box(c).Size(96, 96).Radius(12).Background(th.Background).Center()
-						cover.Children(func() {
-							if bm := getImage(sheet.CoverImg); bm != nil {
-								ui.Image(c, bm).Size(96, 96).Radius(12).Fit(ui.Cover)
-								return
-							}
-							ui.Icon(c, icons.Playlist).Size(34, 34).TextColor(th.TextSub)
-						})
-						ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-							ui.Text(c, sheet.Title).FontSize(14).Bold().TextColor(th.TextMain).SingleLine().Ellipsis("…")
-							ui.Text(c, fmt.Sprintf("%d 首", sheet.Count)).FontSize(12).TextColor(th.TextMuted)
-						})
-					})
-					if card.Clicked() {
-						state.OpenSheet(pm, sheet.ID, invalidate)
-					}
-				}
+		sel, _ := state.SongsSnapshot()
+		return acctMode{loggedIn: true, selected: sel}
+	}, func(m acctMode) {
+		if !m.loggedIn {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
+				ui.Icon(icons.Headphone).Style(style.Width(32), style.Height(32), style.TextColor(th.TextMuted))
+				ui.Text("账号未登录").Style(style.FontSize(14), style.TextColor(th.TextMain))
+				ui.Text("在插件管理中扫码登录后，这里显示云端歌单").Style(style.FontSize(12), style.TextColor(th.TextSub))
 			})
+			return
 		}
+		if m.selected != "" {
+			renderAccountSheet(th, state, m.selected, eng, pm, st, dl, sigs, getImage, invalidate)
+			return
+		}
+		renderAccountSheetsHome(th, state, pm, sigs, getImage, invalidate)
 	})
 }
 
-func renderAccountSheet(c *ui.Context, th *theme.Theme, state *AccountViewState, chip *AccountChipData, eng *player.Engine, pm *plugin.Manager, st *store.Store, dl *download.Manager, getImage func(string) *ui.Bitmap, invalidate func()) {
-	selected, songs := state.SongsSnapshot()
-	if state.listFor != selected {
-		state.listFor = selected
-		state.songsList = ui.ListState{}
-	}
+func renderAccountSheetsHome(
+	th *theme.Theme,
+	state *AccountViewState,
+	pm *plugin.Manager,
+	sigs components.PlaybackSignals,
+	getImage func(string) *ui.Bitmap,
+	invalidate func(),
+) {
+	ui.ScrollView().Key("acct_sheets").TrackScroll(state.sheetsScroll).
+		Style(style.Width(style.Fill), style.Height(style.Fill), components.PagePaddingAttr(), style.Gap(18)).
+		Children(func() {
+			ui.Dynamic(func() {
+				if sigs.DataVer != nil {
+					_ = sigs.DataVer.Get()
+				}
+				chip := state.Chip()
+				if chip == nil {
+					return
+				}
+				sheets, done, errMsg := state.SheetsSnapshot()
+
+				ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Center)).Children(func() {
+					avatar := ui.Box().Style(
+						style.Width(64), style.Height(64), style.NoShrink(true),
+						style.Background(th.CardBg), style.BorderWidth(1), style.BorderColor(th.Border),
+						style.Align(style.Center), style.Justify(style.Center),
+						style.Dynamic(func() style.Attr {
+							if getImage != nil && getImage(chip.Avatar) == nil && getImage(chip.Logo) != nil {
+								return style.Radius(16)
+							}
+							return style.Radius(32)
+						}),
+					)
+					avatar.Children(func() {
+						ui.Dynamic(func() {
+							if getImage != nil {
+								if bm := getImage(chip.Avatar); bm != nil {
+									ui.Image(bm).Fit(ui.Cover).Style(style.Width(64), style.Height(64), style.Radius(32))
+									return
+								}
+								if bm := getImage(chip.Logo); bm != nil {
+									ui.Image(bm).Fit(ui.Contain).Style(style.Width(64), style.Height(64), style.Radius(16))
+									return
+								}
+							}
+							ui.Icon(icons.Headphone).Style(style.Width(30), style.Height(30), style.TextColor(th.TextSub))
+						})
+					})
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(8)).Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+							components.PageTitle(th, chip.Nickname).Style(style.Grow(1))
+						})
+						sub := fmt.Sprintf("云端歌单 %d 个", len(sheets))
+						if chip.VipLabel != "" {
+							sub += " · " + chip.VipLabel
+						}
+						ui.Text(sub).Style(style.FontSize(12), style.TextColor(th.TextMuted))
+					})
+				})
+
+				if errMsg != "" {
+					ui.Text(errMsg).Style(style.FontSize(13), style.TextColor(th.Danger))
+				}
+				if !done && errMsg == "" {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
+						ui.Spinner().Label("正在加载歌单").Style(style.TextColor(th.TextSub))
+						ui.Text("正在加载歌单").Style(style.FontSize(13), style.TextColor(th.TextSub))
+					})
+				}
+				if done && len(sheets) == 0 {
+					components.EmptyState(th, icons.Playlist, "账号里还没有歌单")
+				} else if len(sheets) > 0 {
+					ui.Box().Style(
+						style.Width(style.Fill), style.Gap(16),
+						style.Dynamic(func() style.Attr {
+							cols := max(1, min(3, int((components.PageContentWidth()+16)/208)))
+							return style.Columns(style.Repeat(cols, style.Fr(1)))
+						}),
+					).Children(func() {
+						for _, sheet := range sheets {
+							sheet := sheet
+							card := ui.Column().Key("acct_sheet_"+sheet.ID).Label("歌单卡片："+sheet.Title).Style(
+								style.MinWidth(0), style.Padding(16), style.Gap(12),
+								style.Background(th.CardBg), style.Hover(style.Background(th.HoverBg)),
+								style.BorderWidth(1), style.BorderColor(th.Border), style.Radius(12), style.Cursor(style.CursorPointer),
+							)
+							card.Children(func() {
+								ui.Box().Style(style.Width(96), style.Height(96), style.Radius(12), style.Overflow(style.Clip), style.Background(th.Background), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+									components.CoverImage(getImage, sheet.CoverImg, ui.Cover, 12, icons.Playlist, 34, th.TextSub)
+								})
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+									ui.Text(sheet.Title).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(th.TextMain), style.SingleLine(true), style.Ellipsis("…"))
+									ui.Textf("%d 首", sheet.Count).Style(style.FontSize(12), style.TextColor(th.TextMuted))
+								})
+							})
+							card.OnClick(func() {
+								state.OpenSheet(pm, sheet.ID, invalidate)
+							})
+						}
+					})
+				}
+			})
+		})
+}
+
+func renderAccountSheet(
+	th *theme.Theme,
+	state *AccountViewState,
+	selected string,
+	eng *player.Engine,
+	pm *plugin.Manager,
+	st *store.Store,
+	dl *download.Manager,
+	sigs components.PlaybackSignals,
+	getImage func(string) *ui.Bitmap,
+	invalidate func(),
+) {
+	songsSnapMemo := ui.NewMemoFunc(func() *accountSongs {
+		if sigs.DataVer != nil {
+			_ = sigs.DataVer.Get()
+		}
+		_, songs := state.SongsSnapshot()
+		return songs
+	}, nil)
+
+	itemsMemo := ui.NewMemoFunc(func() []plugin.MusicItem {
+		s := songsSnapMemo.Get()
+		if s == nil {
+			return nil
+		}
+		return s.items
+	}, nil)
+
 	title := ""
-	var sheets []plugin.UserSheet
-	if sheets, _, _ = state.SheetsSnapshot(); len(sheets) > 0 {
+	if sheets, _, _ := state.SheetsSnapshot(); len(sheets) > 0 {
 		for _, sheet := range sheets {
 			if sheet.ID == selected {
 				title = sheet.Title
@@ -558,79 +639,112 @@ func renderAccountSheet(c *ui.Context, th *theme.Theme, state *AccountViewState,
 		title = "歌单 " + selected
 	}
 
-	ui.Column(c).Fill().Padding(24, components.PagePadding(c), 32, components.PagePadding(c)).Gap(16).Children(func() {
-		ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Center).Children(func() {
-			back := components.BackButton(c.Key("acct_sheet_back"), th, "返回歌单列表")
-			if back.Clicked() {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), components.PagePaddingAttr(), style.Gap(16)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill)).Children(func() {
+			components.BackButton(th, "返回歌单列表").Key("acct_sheet_back").OnClick(func() {
 				state.BackToSheets(invalidate)
-			}
-
-			cover := ui.Box(c).Size(88, 88).Shrink(0).Radius(10).Background(th.CardBg).Center()
-			cover.Children(func() {
-				art := ""
-				if songs != nil && len(songs.items) > 0 {
-					art = songs.items[0].Artwork
-				}
-				if bm := getImage(art); bm != nil {
-					ui.Image(c, bm).Size(88, 88).Radius(10).Fit(ui.Cover)
-					return
-				}
-				ui.Icon(c, icons.Album).Size(38, 38).TextColor(th.TextSub)
-			})
-
-			ui.Column(c).Grow(1).MinWidth(0).Gap(8).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
-					components.PageTitle(c, th, title).Grow(1)
-				})
-				count := 0
-				if songs != nil {
-					count = len(songs.items)
-				}
-				ui.Text(c, fmt.Sprintf("已加载 %d 首", count)).FontSize(12).TextColor(th.TextMuted)
-				playLabel := "播放全部"
-				if songs != nil && !songs.isEnd {
-					playLabel = "播放已加载"
-				}
-				playAll := components.PrimaryButton(c, th, playLabel).AlignSelf(ui.Start).Disabled(eng == nil || songs == nil || len(songs.items) == 0)
-				if playAll.Clicked() && eng != nil && songs != nil && len(songs.items) > 0 {
-					eng.SetQueue(songs.items, 0)
-				}
 			})
 		})
 
-		if songs == nil {
-			ui.Text(c, "正在加载歌曲...").FontSize(13).TextColor(th.TextSub)
-		}
-		if songs != nil && songs.err != "" {
-			ui.Text(c, songs.err).FontSize(13).TextColor(th.Danger)
-		}
-		if songs != nil && len(songs.items) == 0 && !songs.loading && songs.err == "" {
-			components.EmptyState(c, th, icons.Playlist, "歌单里没有歌曲")
-		}
+		// Hero card
+		ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Radius(16), style.Background(th.CardBg), style.Padding(20, 24), style.Gap(18), style.Align(style.Center)).Children(func() {
+			ui.Box().Style(style.Width(88), style.Height(88), style.NoShrink(true), style.Radius(12), style.Overflow(style.Clip), style.Background(th.Background), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Dynamic(func() {
+					items := itemsMemo.Get()
+					art := ""
+					if len(items) > 0 {
+						art = items[0].Artwork
+					}
+					components.CoverImage(getImage, art, ui.Cover, 12, icons.Album, 38, th.TextSub)
+				})
+			})
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(6)).Children(func() {
+				ui.Text("云端歌单").Style(style.FontSize(12), style.TextColor(th.TextMuted))
+				ui.Text(title).Style(style.FontSize(24), style.FontWeight(style.Bold), style.TextColor(th.TextMain), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+				ui.Show(func() bool { return songsSnapMemo.Get() != nil }, func() {
+					ui.Text(func() string {
+						return fmt.Sprintf("已加载 %d 首", len(itemsMemo.Get()))
+					}).Style(style.FontSize(12), style.TextColor(th.TextMuted))
+				})
+			})
+			ui.DynamicOn(func() bool {
+				s := songsSnapMemo.Get()
+				return s != nil && !s.isEnd
+			}, func(partial bool) {
+				playLabel := "播放全部"
+				if partial {
+					playLabel = "播放已加载"
+				}
+				components.HeroButton(th, playLabel, true).Key("acct_play_all").
+					Disabled(func() bool { return eng == nil || len(itemsMemo.Get()) == 0 }).
+					OnClick(func() {
+						items := itemsMemo.Peek()
+						if eng != nil && len(items) > 0 {
+							eng.SetQueue(items, 0)
+						}
+					})
+			})
+		})
 
-		if songs != nil && len(songs.items) > 0 {
-			var currentSong *plugin.MusicItem
-			if eng != nil {
-				currentSong = eng.CurrentSong()
-			}
-			ui.List(c.Key("acct_songs_"+selected), &state.songsList, len(songs.items), func(i int) {
-				song, index := songs.items[i], i
-				isCurrent := currentSong != nil && currentSong.Key() == song.Key()
+		ui.Show(func() bool { return songsSnapMemo.Get() == nil }, func() {
+			ui.Row().Style(style.Width(style.Fill), style.Height(160), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
+				ui.Spinner().Label("正在加载歌曲").Style(style.TextColor(th.TextSub))
+				ui.Text("正在加载歌曲").Style(style.FontSize(13), style.TextColor(th.TextSub))
+			})
+		})
+
+		ui.Show(func() bool {
+			s := songsSnapMemo.Get()
+			return s != nil && s.err != ""
+		}, func() {
+			ui.Text(func() string {
+				if s := songsSnapMemo.Get(); s != nil {
+					return s.err
+				}
+				return ""
+			}).Style(style.FontSize(13), style.TextColor(th.Danger))
+		})
+
+		ui.Show(func() bool {
+			s := songsSnapMemo.Get()
+			return s != nil && len(s.items) == 0 && !s.loading && s.err == ""
+		}, func() {
+			components.EmptyState(th, icons.Playlist, "歌单里没有歌曲")
+		})
+
+		ui.Show(func() bool { return len(itemsMemo.Get()) > 0 }, func() {
+			ui.List(itemsMemo, func(it plugin.MusicItem) plugin.SongKey { return it.Key() }, func(song plugin.MusicItem, r ui.ListRow) {
 				var play func()
 				if eng != nil {
-					play = func() { eng.SetQueue(songs.items, index) }
+					play = func() {
+						items := itemsMemo.Peek()
+						idx := r.Index()
+						if idx >= 0 && idx < len(items) {
+							eng.SetQueue(items, idx)
+						}
+					}
 				}
-				renderMusicRow(c.Key(fmt.Sprintf("song_%d", index)), th, song, songRowOptions{Index: index, Current: isCurrent, Play: play}, eng, st, dl, getImage, invalidate, nil, nil)
-			}).FillWidth().Grow(1).MinHeight(0)
+				renderMusicRow(th, song, songRowOptions{IndexFn: r.Index, Play: play}, eng, st, dl, sigs, getImage, invalidate, nil, nil)
+			}).Key("acct_songs_"+selected).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
 
-			if !songs.isEnd && !songs.loading {
-				if components.Button(c.Key("acct_more"), "加载更多").Clicked() {
-					state.LoadMoreSongs(pm, invalidate)
+			ui.Dynamic(func() {
+				s := songsSnapMemo.Get()
+				if s == nil {
+					return
 				}
-			}
-			if songs.loading {
-				ui.Text(c, "正在加载...").FontSize(12).TextColor(th.TextSub)
-			}
-		}
+				if !s.isEnd && !s.loading {
+					ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						components.HeroButton(th, "加载更多", false).Key("acct_more").OnClick(func() {
+							state.LoadMoreSongs(pm, invalidate)
+						})
+					})
+				}
+				if s.loading {
+					ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						ui.Spinner().Label("加载中").Style(style.TextColor(th.TextSub))
+					})
+				}
+			})
+		})
 	})
 }

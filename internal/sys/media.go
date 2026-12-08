@@ -108,6 +108,11 @@ func (mc *MediaController) run() {
 		if song == nil {
 			mygo.NowPlaying.Clear()
 			key = ""
+			// 面板已清空，通知去重键也要复位，否则同一首歌再次播放时
+			// 不再弹出通知。
+			mc.mu.Lock()
+			mc.lastKey = ""
+			mc.mu.Unlock()
 			continue
 		}
 		state := mygo.PlaybackStopped

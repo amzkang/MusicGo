@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"musicgo/internal/player"
 	"musicgo/internal/plugin"
@@ -12,6 +13,16 @@ import (
 	"musicgo/internal/ui/icons"
 	"musicgo/internal/ui/theme"
 )
+
+// PlaybackSignals carries fine-grained revision signals from the application
+// so playback ticks only update progress, timestamps, and lyrics.
+type PlaybackSignals struct {
+	SongVer      *ui.Signal[uint64]
+	PlayStateVer *ui.Signal[uint64]
+	PlaybackVer  *ui.Signal[uint64]
+	LyricVer     *ui.Signal[uint64]
+	DataVer      *ui.Signal[uint64]
+}
 
 // artworkKey names the artwork of a song, so that the cover of the player
 // bar and the one of the lyric page are the same picture, moving from one
@@ -23,39 +34,85 @@ func artworkKey(song *plugin.MusicItem) string {
 	return string(song.Key())
 }
 
-// PlayerBarState holds persistent state for player controls
+// PlayerBarState holds persistent reactive state for player controls.
 type PlayerBarState struct {
-	Volume       float64
-	VolumePushed float64
-	LastVolume   float64
-	DragProgress float64
-	SeekRatio    float64
-	SeekPending  bool
-	SeekDragging bool
-	SeekRevision uint64
-	ShowLyrics   bool
-	// ArtworkHidden reserves the cover's layout while the lyric cover is
-	// travelling above the page, so only one artwork is visible.
+	Volume               *ui.Signal[float64]
+	VolumePushed         float64
+	LastVolume           float64
+	DragProgress         float64
+	SeekRatio            *ui.Signal[float64]
+	SeekPending          *ui.Signal[bool]
+	SeekDragging         *ui.Signal[bool]
+	SeekRevision         *ui.Signal[uint64]
+	ShowLyrics           bool
 	ArtworkHidden        bool
-	DesktopLyricsVisible bool
+	ActiveBar            func() bool
+	DesktopLyricsVisible *ui.Signal[bool]
 	Queue                QueueDrawerState
+}
+
+// NewPlayerBarState initializes a PlayerBarState with live signals.
+func NewPlayerBarState(vol float64) PlayerBarState {
+	return PlayerBarState{
+		Volume:               ui.NewSignal(vol),
+		VolumePushed:         vol,
+		LastVolume:           vol,
+		SeekRatio:            ui.NewSignal(0.0),
+		SeekPending:          ui.NewSignal(false),
+		SeekDragging:         ui.NewSignal(false),
+		SeekRevision:         ui.NewSignal[uint64](0),
+		DesktopLyricsVisible: ui.NewSignal(false),
+		Queue:                NewQueueDrawerState(),
+	}
+}
+
+// Ensure guarantees every signal field on PlayerBarState is initialized.
+func (s *PlayerBarState) Ensure(vol float64) {
+	if s.Volume == nil {
+		s.Volume = ui.NewSignal(vol)
+		s.VolumePushed = vol
+	}
+	if s.SeekRatio == nil {
+		s.SeekRatio = ui.NewSignal(0.0)
+	}
+	if s.SeekPending == nil {
+		s.SeekPending = ui.NewSignal(false)
+	}
+	if s.SeekDragging == nil {
+		s.SeekDragging = ui.NewSignal(false)
+	}
+	if s.SeekRevision == nil {
+		s.SeekRevision = ui.NewSignal[uint64](0)
+	}
+	if s.DesktopLyricsVisible == nil {
+		s.DesktopLyricsVisible = ui.NewSignal(false)
+	}
+	s.Queue.Ensure()
 }
 
 // Position is the shared cursor for the time label and immersive lyrics. While
 // dragging it previews the target; the decoder is moved only when released.
 func (s *PlayerBarState) Position(eng *player.Engine) float64 {
-	if s.SeekPending {
-		return s.SeekRatio * eng.Duration()
+	if s.SeekPending != nil && s.SeekPending.Get() {
+		return s.SeekRatio.Get() * eng.Duration()
+	}
+	return eng.Position()
+}
+
+// PositionPeek reads Position without tracking signals (for Draw / handlers).
+func (s *PlayerBarState) PositionPeek(eng *player.Engine) float64 {
+	if s.SeekPending != nil && s.SeekPending.Peek() {
+		return s.SeekRatio.Peek() * eng.Duration()
 	}
 	return eng.Position()
 }
 
 // RenderPlayerBar renders the native playback controls.
 func RenderPlayerBar(
-	c *ui.Context,
 	th *theme.Theme,
 	eng *player.Engine,
 	state *PlayerBarState,
+	sigs PlaybackSignals,
 	getImage func(string) *ui.Bitmap,
 	configMgr *store.ConfigManager,
 	st *store.Store,
@@ -63,70 +120,160 @@ func RenderPlayerBar(
 	onToggleDetail func(),
 	onToggleDesktopLyric func(),
 ) {
-	t := c.Theme()
-	curSong := eng.CurrentSong()
-	isPlaying := eng.IsPlaying()
-	pos := eng.Position()
-	dur := eng.Duration()
-	if isPlaying {
-		c.After(time.Second)
-	}
+	c := ui.Current()
+	state.Ensure(eng.Volume())
 
-	// The volume follows the engine, and the engine follows the slider.
-	if state.Volume == state.VolumePushed {
-		state.Volume = eng.Volume()
-		state.VolumePushed = state.Volume
-	}
+	// Periodic 1s tick while playing so timestamps stay fresh even without
+	// fine-grained progress events.
+	timeTick := ui.NewSignal[uint64](0)
+	ui.Watch(func() bool {
+		if sigs.PlayStateVer != nil {
+			_ = sigs.PlayStateVer.Get()
+		}
+		return eng.IsPlaying()
+	}, func(playing, _ bool) {
+		if !playing {
+			return
+		}
+		var cancel func()
+		var schedule func()
+		schedule = func() {
+			cancel = c.After(time.Second, func() {
+				timeTick.Set(timeTick.Peek() + 1)
+				if eng.IsPlaying() {
+					schedule()
+				}
+			})
+		}
+		schedule()
+		ui.OnCleanup(func() {
+			if cancel != nil {
+				cancel()
+			}
+		})
+	})
 
-	barSurface, barHeight := PlaybarSurface(th), float32(84)
-	if state.ShowLyrics {
-		barSurface = ui.Transparent
-		barHeight = 96
+	// Keep volume slider synchronized when changed externally (hotkeys / media keys).
+	ui.Watch(func() uint64 {
+		if sigs.PlayStateVer != nil {
+			return sigs.PlayStateVer.Get()
+		}
+		return 0
+	}, func(_, _ uint64) {
+		if engVol := eng.Volume(); engVol != state.VolumePushed {
+			state.VolumePushed = engVol
+			state.Volume.Set(engVol)
+		}
+	})
+
+	// Sync seek slider position from playback progress when user isn't dragging.
+	ui.Watch(func() uint64 {
+		var v uint64
+		if sigs.PlaybackVer != nil {
+			v += sigs.PlaybackVer.Get()
+		}
+		if sigs.SongVer != nil {
+			v += sigs.SongVer.Get() * 31
+		}
+		return v + timeTick.Get()*131
+	}, func(_, _ uint64) {
+		if state.SeekPending.Peek() {
+			return
+		}
+		dur := eng.Duration()
+		if dur > 0 {
+			ratio := max(0, min(1, eng.Position()/dur))
+			state.SeekRatio.Set(ratio)
+		} else {
+			state.SeekRatio.Set(0)
+		}
+	})
+
+	barHeightFn := func() float32 {
+		if state.ShowLyrics {
+			return 96
+		}
+		return PlayerBarHeight()
 	}
-	bar := ui.Column(c).
+	bar := ui.Column().
 		Label("pb_bar").
-		FillWidth().
-		Height(barHeight).Shrink(0).Background(barSurface).Border(0, th.Border)
+		Style(
+			style.Width(style.Fill),
+			style.Height(func() style.Length { return style.Px(barHeightFn()) }),
+			style.NoShrink(true), style.BorderWidth(0), style.BorderColor(th.Border),
+		)
+	if !state.ShowLyrics {
+		bar.Draw(func(p *ui.Painter, r ui.Rect) { DrawGlass(p, r, th, th.PlayBarBg) })
+	}
+
 	bar.Children(func() {
 		// 1. Top Edge: Interactive Seek Progress Track
-		seekRatio := state.SeekRatio
-		if !state.SeekPending && dur > 0 {
-			seekRatio = pos / dur
-			if seekRatio > 1 {
-				seekRatio = 1
+		hoverTip := ui.NewSignal("")
+		commitSeek := func() {
+			dur := eng.Duration()
+			if dur <= 0 || !state.SeekPending.Peek() {
+				return
 			}
-			state.SeekRatio = seekRatio
+			state.SeekPending.Set(false)
+			state.SeekRevision.Set(state.SeekRevision.Peek() + 1)
+			state.DragProgress = state.SeekRatio.Peek() * dur
+			eng.Seek(state.DragProgress)
 		}
 
-		seekSlider := ui.SliderBase(c.Key("pb_seek_slider"), &seekRatio, 0, 1).
+		seekSlider := ui.SliderBase(state.SeekRatio, 0, 1).Key("pb_seek_slider").
 			Label("播放进度").
-			FillWidth().
-			Height(10).
-			Padding(0, 0, 0, 0).
-			Cursor(ui.CursorPointer).
-			HandleInput(func(ev ui.InputEvent) bool {
-				if ev.Button == 0 {
-					switch ev.Kind {
-					case ui.InputPointerDown:
-						state.SeekDragging = true
-					case ui.InputPointerUp:
-						state.SeekDragging = false
-					}
-				}
-				return false
-			})
+			Tooltip(hoverTip).
+			Style(style.Width(style.Fill), style.Height(10), style.Padding(0, 0, 0, 0), style.Cursor(style.CursorPointer))
+
+		seekSlider.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Button != 0 {
+				return
+			}
+			switch ev.Kind {
+			case ui.PointerPress:
+				state.SeekDragging.Set(true)
+			case ui.PointerRelease, ui.PointerCancel:
+				state.SeekDragging.Set(false)
+				commitSeek()
+			}
+		})
+		seekSlider.OnChange(func() {
+			if eng.Duration() <= 0 {
+				return
+			}
+			state.SeekPending.Set(true)
+			if !state.SeekDragging.Peek() {
+				commitSeek()
+			}
+		})
+		seekSlider.OnPointerMove(func(x, _ float32) {
+			dur := eng.Duration()
+			if dur <= 0 {
+				hoverTip.Set("")
+				return
+			}
+			if width := seekSlider.Bounds().W; width > 0 {
+				seconds := int(max(0, min(1, float64(x/width))) * dur)
+				hoverTip.Set(fmt.Sprintf("%02d:%02d", seconds/60, seconds%60))
+			}
+		})
+		seekSlider.OnHover(func(in bool) {
+			if !in {
+				hoverTip.Set("")
+			}
+		})
 
 		seekSlider.Draw(func(p *ui.Painter, r ui.Rect) {
-			ratio := state.SeekRatio
-			if !state.SeekPending && dur > 0 {
+			dur := eng.Duration()
+			ratio := state.SeekRatio.Peek()
+			if !state.SeekPending.Peek() && dur > 0 {
 				ratio = max(0, min(1, eng.Position()/dur))
 			}
-			if eng.IsPlaying() && !state.SeekDragging {
+			if eng.IsPlaying() && !state.SeekDragging.Peek() {
 				p.AnimationFrameRate(30)
 			}
-			// The track thickens while it is dragged, so the hold reads.
 			trackH := float32(2)
-			if state.SeekDragging {
+			if state.SeekDragging.Peek() {
 				trackH = 4
 			}
 			y := r.Y + (r.H-trackH)/2
@@ -137,395 +284,378 @@ func RenderPlayerBar(
 				p.Fill(ui.Rect{X: r.X, Y: y, W: filled, H: trackH}, th.ProgressColor(), trackH/2)
 			}
 		})
-		if x, _, over := seekSlider.PointerPosition(); over && dur > 0 {
-			if width := seekSlider.Bounds().W; width > 0 {
-				seconds := int(max(0, min(1, float64(x/width))) * dur)
-				seekSlider.Tooltip(fmt.Sprintf("%02d:%02d", seconds/60, seconds%60))
-			}
-		}
 
-		if dur > 0 {
-			if seekSlider.Changed() {
-				state.SeekRatio = seekRatio
-				state.SeekPending = true
+		ui.Effect(func() {
+			_ = state.SeekRatio.Get()
+			_ = state.SeekDragging.Get()
+			_ = state.SeekPending.Get()
+			if sigs.PlaybackVer != nil {
+				_ = sigs.PlaybackVer.Get()
 			}
-			if state.SeekPending && !state.SeekDragging {
-				state.SeekPending = false
-				state.SeekRevision++
-				state.DragProgress = seekRatio * dur
-				eng.Seek(state.DragProgress)
-				pos = state.DragProgress
+			if sigs.PlayStateVer != nil {
+				_ = sigs.PlayStateVer.Get()
 			}
-		}
+			if sigs.SongVer != nil {
+				_ = sigs.SongVer.Get()
+			}
+			seekSlider.Repaint()
+		})
 
 		// 2. Main Player Bar Body
-		ui.Row(c).
-			Fill().
-			Padding(0, 20).
-			AlignItems(ui.Center).
+		ui.Row().
+			Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Padding(0, 20), style.Align(style.Center)).
 			Children(func() {
-				// Left Part: Track Information (width ~280px)
-				left := ui.Row(c.Key("pb_left_info")).Basis(0).Grow(1).MinWidth(140).MaxWidth(280).AlignItems(ui.Center).Gap(12)
+				// Left Part: Track Information
+				leftStyle := style.Of(style.Basis(0), style.Grow(1), style.MinWidth(140), style.MaxWidth(280), style.Align(style.Center), style.Gap(12))
 				if state.ShowLyrics {
-					left.Basis(200).Grow(0).MinWidth(200).MaxWidth(200)
+					leftStyle = style.Of(style.Basis(200), style.Grow(0), style.MinWidth(200), style.MaxWidth(200), style.Align(style.Center), style.Gap(12))
 				}
+				left := ui.Row().Key("pb_left_info").Style(leftStyle)
 				left.Children(func() {
 					if state.ShowLyrics {
-						shown := pos
-						if state.SeekPending {
-							shown = state.SeekRatio * dur
-						}
-						ui.Text(c, fmt.Sprintf("%02d:%02d / %02d:%02d", int(shown)/60, int(shown)%60, int(dur)/60, int(dur)%60)).FontSize(12).TextColor(th.TextSub)
-						if eng.LastError() != "" {
-							ui.Text(c, eng.LastError()).FontSize(11).TextColor(th.TextSub).SingleLine().Ellipsis("…")
-						}
+						ui.Text(func() string {
+							_ = timeTick.Get()
+							if sigs.PlaybackVer != nil {
+								_ = sigs.PlaybackVer.Get()
+							}
+							if sigs.SongVer != nil {
+								_ = sigs.SongVer.Get()
+							}
+							dur := eng.Duration()
+							shown := state.Position(eng)
+							return fmt.Sprintf("%02d:%02d / %02d:%02d", int(shown)/60, int(shown)%60, int(dur)/60, int(dur)%60)
+						}).Style(style.FontSize(12), style.TextColor(th.TextSub))
+						ui.Show(func() bool {
+							if sigs.PlayStateVer != nil {
+								_ = sigs.PlayStateVer.Get()
+							}
+							return eng.LastError() != ""
+						}, func() {
+							ui.Text(func() string {
+								if sigs.PlayStateVer != nil {
+									_ = sigs.PlayStateVer.Get()
+								}
+								return eng.LastError()
+							}).Style(style.FontSize(11), style.TextColor(th.TextSub), style.SingleLine(true), style.Ellipsis("…"))
+						})
 						return
 					}
-					// Keep the travelling artwork above the sliding lyric page,
-					// including while it shrinks back into this placeholder.
-					anchor := ui.Box(c.Key("pb_cover_slot")).Size(44, 44)
-					if !state.ArtworkHidden {
-						ui.Overlay(c, func() {
-							coverBox := ui.ButtonBase(c.Key("pb_cover")).
-								AttachTo(anchor, ui.AnchorCenter, ui.AnchorCenter).
-								Label("歌曲封面").Transition(anim.Artwork(artworkKey(curSong))).
-								Size(44, 44).
-								Background(th.PanelBg).
-								Radius(8).
-								Center().
-								Cursor(ui.CursorPointer)
 
-							if coverBox.Hovered() {
-								coverBox.Background(th.HoverBg)
-							}
-							// It grows a little under the pointer, so that the
-							// click that opens the lyric page is invited.
-							scale := float32(1)
-							if coverBox.Hovered() {
-								scale = 1.06
-							}
-							coverBox.AnimatePose(ui.Pose{Scale: scale}, anim.Hover)
-
-							coverBox.Children(func() {
-								if curSong != nil && curSong.Artwork != "" && getImage != nil {
-									if bm := getImage(curSong.Artwork); bm != nil {
-										// The picture fills the cover, so that it
-										// grows with it on the way to the page.
-										ui.Image(c, bm).Fill().Radius(8).Fit(ui.Cover)
-										return
-									}
-								}
-								ui.Icon(c, icons.Album).Size(22, 22).TextColor(th.TextSub)
-							})
-							if coverBox.Clicked() && onToggleDetail != nil {
-								onToggleDetail()
-							}
-						})
-					}
+					// Cover slot placeholder (travelling artwork floats above it)
+					ui.Box().Key("pb_cover_slot").Style(style.Width(44), style.Height(44), style.NoShrink(true))
 
 					// Text Info Column
-					ui.Column(c).Grow(1).Gap(3).Children(func() {
-						if curSong != nil && curSong.Title != "" {
-							title := curSong.Title
-							if len([]rune(title)) > 14 {
-								title = string([]rune(title)[:13]) + "..."
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+						hasSong := func() bool {
+							if sigs.SongVer != nil {
+								_ = sigs.SongVer.Get()
 							}
-							ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-								ui.Text(c, title).
-									FontSize(13).
-									Bold().
-									TextColor(th.TextMain).
-									SingleLine().
+							s := eng.CurrentSong()
+							return s != nil && s.Title != ""
+						}
+						ui.Show(hasSong, func() {
+							ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+								ui.Text(func() string {
+									if sigs.SongVer != nil {
+										_ = sigs.SongVer.Get()
+									}
+									s := eng.CurrentSong()
+									if s == nil {
+										return ""
+									}
+									title := s.Title
+									if len([]rune(title)) > 14 {
+										title = string([]rune(title)[:13]) + "..."
+									}
+									return title
+								}).
+									Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(th.TextMain), style.SingleLine(true)).
 									ContentTransition(ui.ContentTransition{})
 							})
 
-							artist := curSong.Artist
-							if artist == "" {
-								artist = "未知歌手"
-							}
-							if len([]rune(artist)) > 8 {
-								artist = string([]rune(artist)[:7]) + "..."
-							}
-
-							shown := pos
-							if state.SeekPending {
-								shown = float64(state.SeekRatio) * dur
-							}
-							timeStr := fmt.Sprintf("%02d:%02d/%02d:%02d",
-								int(shown)/60, int(shown)%60,
-								int(dur)/60, int(dur)%60)
-
-							ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-								if eng.LastError() != "" {
-									errMsg := eng.LastError()
-									if len([]rune(errMsg)) > 16 {
-										errMsg = string([]rune(errMsg)[:15]) + "..."
+							ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+								ui.Dynamic(func() {
+									if sigs.PlayStateVer != nil {
+										_ = sigs.PlayStateVer.Get()
 									}
-									ui.Text(c, errMsg).FontSize(11).TextColor(th.Danger)
-								} else if eng.State() == player.StateLoading {
-									ui.Text(c, "正在缓冲音源...").FontSize(11).TextColor(th.TextSub)
-								} else {
-									ui.Text(c, artist).FontSize(11).TextColor(th.TextSub)
-									ui.Text(c, timeStr).FontSize(11).TextColor(th.TextMuted)
-								}
+									if sigs.SongVer != nil {
+										_ = sigs.SongVer.Get()
+									}
+									if errMsg := eng.LastError(); errMsg != "" {
+										if len([]rune(errMsg)) > 16 {
+											errMsg = string([]rune(errMsg)[:15]) + "..."
+										}
+										ui.Text(errMsg).Style(style.FontSize(11), style.TextColor(th.Danger))
+										return
+									}
+									if eng.State() == player.StateLoading {
+										ui.Text("正在缓冲音源...").Style(style.FontSize(11), style.TextColor(th.TextSub))
+										return
+									}
+									artist := "未知歌手"
+									if s := eng.CurrentSong(); s != nil && s.Artist != "" {
+										artist = s.Artist
+									}
+									if len([]rune(artist)) > 8 {
+										artist = string([]rune(artist)[:7]) + "..."
+									}
+									ui.Text(artist).Style(style.FontSize(11), style.TextColor(th.TextSub))
+									ui.Text(func() string {
+										_ = timeTick.Get()
+										if sigs.PlaybackVer != nil {
+											_ = sigs.PlaybackVer.Get()
+										}
+										dur := eng.Duration()
+										shown := state.Position(eng)
+										return fmt.Sprintf("%02d:%02d/%02d:%02d",
+											int(shown)/60, int(shown)%60,
+											int(dur)/60, int(dur)%60)
+									}).Style(style.FontSize(11), style.TextColor(th.TextMuted))
+								})
 							})
-						} else {
-							ui.Text(c, "暂无播放歌曲").FontSize(13).Bold().TextColor(th.TextMain)
-							ui.Text(c, "双击歌曲开始播放").FontSize(11).TextColor(th.TextMuted)
-						}
+						}, func() {
+							ui.Text("暂无播放歌曲").Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(th.TextMain))
+							ui.Text("双击歌曲开始播放").Style(style.FontSize(11), style.TextColor(th.TextMuted))
+						})
 					})
 				})
 
-				renderMode := func() {
-					// Playback Mode Button (Requirement 2: 支持切换单曲循环/随机播放/列表循环)
-					modeIcon := icons.Repeat
-					modeTip := "列表循环"
-					mode := eng.Mode()
-					modeColor := th.PrimaryText()
-					if mode == player.ModeSequence {
-						modeColor = th.TextMain
-					}
-					switch mode {
-					case player.ModeRepeatAll:
-						modeIcon = icons.Repeat
-						modeTip = "列表循环"
-					case player.ModeRepeatOne:
-						modeIcon = icons.RepeatOne
-						modeTip = "单曲循环"
-					case player.ModeShuffle:
-						modeIcon = icons.Shuffle
-						modeTip = "随机播放"
-					case player.ModeSequence:
-						modeIcon = icons.Repeat
-						modeTip = "顺序播放"
-					}
+				colorAnim := ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Colors: true})
 
-					modeBtn := ui.ButtonBase(c.Key("pb_btn_mode")).
-						Size(32, 32).
-						Radius(16).
-						Center().
-						Cursor(ui.CursorPointer).
-						Tooltip(modeTip).
-						Transition(ui.ElementTransition{Colors: true, Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
+				renderMode := func() {
+					modeMeta := func() (*ui.SVG, string, style.Color) {
+						if sigs.PlayStateVer != nil {
+							_ = sigs.PlayStateVer.Get()
+						}
+						mode := eng.Mode()
+						col := th.PrimaryText()
+						if mode == player.ModeSequence {
+							col = th.TextMain
+						}
+						switch mode {
+						case player.ModeRepeatOne:
+							return icons.RepeatOne, "单曲循环", col
+						case player.ModeShuffle:
+							return icons.Shuffle, "随机播放", col
+						case player.ModeSequence:
+							return icons.Repeat, "顺序播放", col
+						default:
+							return icons.Repeat, "列表循环", col
+						}
+					}
+					modeBtn := ui.ButtonBase().Key("pb_btn_mode").
+						Style(style.Width(32), style.Height(32), style.Radius(16), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), colorAnim).
+						Tooltip(func() string { _, tip, _ := modeMeta(); return tip })
 
 					HoverLights(modeBtn, th)
 					Scales(modeBtn, 1.08, 0.92)
 					modeBtn.Children(func() {
-						ui.Icon(c, modeIcon).
-							Size(16, 16).
-							TextColor(modeColor).
-							ContentTransition(ui.ContentTransition{Animation: &anim.Quick})
+						ui.Icon(func() *ui.SVG { icon, _, _ := modeMeta(); return icon }).
+							Style(style.Width(16), style.Height(16), style.TextColor(func() style.Color { _, _, col := modeMeta(); return col })).
+							ContentTransition(ui.ContentTransition{Animation: anim.Quick})
 					})
-					if modeBtn.Clicked() {
+					modeBtn.OnClick(func() {
 						eng.ToggleMode()
-					}
+					})
 				}
+
 				// Center Part: Controller buttons
-				ui.Row(c.Key("pb_center_ctrls")).
-					Grow(1).
-					Justify(ui.Center).
-					AlignItems(ui.Center).
-					Gap(16).
+				ui.Row().Key("pb_center_ctrls").
+					Style(style.Grow(1), style.Justify(style.Center), style.Align(style.Center), style.Gap(16)).
 					Children(func() {
 						if state.ShowLyrics {
 							renderMode()
 						}
 						// Previous Track
-						prevBtn := ui.ButtonBase(c.Key("btn_prev")).
-							Size(32, 32).
-							Radius(16).
-							Center().
-							Cursor(ui.CursorPointer).
-							Tooltip("上一首").
-							Transition(ui.ElementTransition{Colors: true, Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
-
+						prevBtn := ui.ButtonBase().Key("btn_prev").
+							Style(style.Width(32), style.Height(32), style.Radius(16), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), colorAnim).
+							Tooltip("上一首")
 						HoverLights(prevBtn, th)
 						Scales(prevBtn, 1.08, 0.92)
 						prevBtn.Children(func() {
-							ui.Icon(c, icons.SkipLeft).Size(16, 16).TextColor(th.TextMain)
+							ui.Icon(icons.SkipLeft).Style(style.Width(16), style.Height(16), style.TextColor(th.TextMain))
 						})
-						if prevBtn.Clicked() {
+						prevBtn.OnClick(func() {
 							eng.Prev()
-						}
+						})
 
-						// Play / Pause: 40px circular primary button with hover feedback
-						playIcon := icons.Play
-						iconMarginLeft := float32(2)
-						if isPlaying {
-							playIcon = icons.Pause
-							iconMarginLeft = 0
-						}
-						buttonTheme := th.PlaybackButtonTheme(t)
-						playBackground, playForeground := buttonTheme.Accent, buttonTheme.AccentText
-						playBtn := ui.ButtonBase(c.Key("btn_play_pause")).
+						// Play / Pause: 40px circular primary button
+						buttonTheme := th.PlaybackButtonTheme(th.ToMyGoTheme())
+						playBtn := ui.ButtonBase().Key("btn_play_pause").
 							Label("btn_play_pause").
-							Size(40, 40).
-							Radius(20).
-							Background(playBackground).
-							Center().
-							Cursor(ui.CursorPointer).
-							Tooltip("播放 / 暂停").
-							Transition(ui.ElementTransition{Colors: true, Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
-
-						if playBtn.Hovered() {
-							playBtn.Background(buttonTheme.AccentHover)
-						}
-						// It leans into the pointer, and gives under it
-						// while the click is held.
+							Style(
+								style.Width(40), style.Height(40), style.Radius(20),
+								style.Background(buttonTheme.Accent),
+								style.Hover(style.Background(buttonTheme.AccentHover)),
+								style.Pressed(style.Background(buttonTheme.AccentPressed)),
+								style.Align(style.Center), style.Justify(style.Center),
+								style.Cursor(style.CursorPointer), colorAnim,
+							).Tooltip("播放 / 暂停")
 						Scales(playBtn, 1.05, 0.94)
 						playBtn.Children(func() {
-							// The play and pause glyphs cross over instead
-							// of replacing one another at once.
-							ui.Icon(c, playIcon).
-								Size(18, 18).
-								Margin(0, 0, 0, iconMarginLeft).
-								TextColor(playForeground).
-								ContentTransition(ui.ContentTransition{Animation: &anim.Quick})
+							ui.Icon(func() *ui.SVG {
+								if sigs.PlayStateVer != nil {
+									_ = sigs.PlayStateVer.Get()
+								}
+								if eng.IsPlaying() {
+									return icons.Pause
+								}
+								return icons.Play
+							}).
+								Style(
+									style.Width(18), style.Height(18),
+									style.TextColor(buttonTheme.AccentText),
+									style.Dynamic(func() style.Attr {
+										if sigs.PlayStateVer != nil {
+											_ = sigs.PlayStateVer.Get()
+										}
+										if eng.IsPlaying() {
+											return style.Margin(0)
+										}
+										return style.Margin(0, 0, 0, 2)
+									}),
+								).
+								ContentTransition(ui.ContentTransition{Animation: anim.Quick})
 						})
-						if playBtn.Clicked() {
+						playBtn.OnClick(func() {
 							eng.TogglePlay()
-						}
+						})
 
 						// Next Track
-						nextBtn := ui.ButtonBase(c.Key("btn_next")).
-							Size(32, 32).
-							Radius(16).
-							Center().
-							Cursor(ui.CursorPointer).
-							Tooltip("下一首").
-							Transition(ui.ElementTransition{Colors: true, Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
-
+						nextBtn := ui.ButtonBase().Key("btn_next").
+							Style(style.Width(32), style.Height(32), style.Radius(16), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), colorAnim).
+							Tooltip("下一首")
 						HoverLights(nextBtn, th)
 						Scales(nextBtn, 1.08, 0.92)
 						nextBtn.Children(func() {
-							ui.Icon(c, icons.SkipRight).Size(16, 16).TextColor(th.TextMain)
+							ui.Icon(icons.SkipRight).Style(style.Width(16), style.Height(16), style.TextColor(th.TextMain))
 						})
-						if nextBtn.Clicked() {
+						nextBtn.OnClick(func() {
 							eng.Next()
-						}
+						})
 
 						if !state.ShowLyrics {
 							renderMode()
 						} else {
-							ui.Box(c).Size(32, 32)
+							ui.Box().Style(style.Width(32), style.Height(32))
 						}
-
 					})
 
 				// Right Part: Volume, Lyrics Toggle, and Queue Drawer Popover
-				ui.Row(c.Key("pb_right_tools")).
-					Width(270).Shrink(0).
-					Justify(ui.End).
-					AlignItems(ui.Center).
-					Gap(14).
+				ui.Row().Key("pb_right_tools").
+					Style(style.Width(270), style.NoShrink(true), style.Justify(style.End), style.Align(style.Center), style.Gap(14)).
 					Children(func() {
-						RenderQualityControl(c.Key("bar_quality"), th, eng, configMgr)
-						// Volume Icon & Slider (clean spacing)
-						ui.Row(c).AlignItems(ui.Center).Gap(6).HandleInput(func(ev ui.InputEvent) bool {
-							if ev.Kind != ui.InputScroll || ev.DY == 0 {
+						RenderQualityControl(th, eng, configMgr, sigs.PlayStateVer, redraw)
+
+						// Volume Icon & Slider
+						ui.Row().Style(style.Align(style.Center), style.Gap(6)).OnScroll(func(ev ui.ScrollEvent) bool {
+							if ev.DY == 0 {
 								return false
 							}
 							step := 0.05
 							if ev.DY > 0 {
 								step = -step
 							}
-							state.Volume = max(0, min(1, eng.Volume()+step))
-							state.VolumePushed = state.Volume
-							eng.SetVolume(state.Volume)
+							v := max(0, min(1, eng.Volume()+step))
+							state.VolumePushed = v
+							state.Volume.Set(v)
+							eng.SetVolume(v)
 							return true
 						}).Children(func() {
-							volIcon := icons.Volume
-							if state.Volume <= 0.001 {
-								volIcon = icons.VolumeMute
-							}
-							mute := ui.ButtonBase(c.Key("pb_mute")).Label("静音或恢复音量").Tooltip("静音 / 恢复音量").Size(24, 24).Center().Cursor(ui.CursorPointer)
-							mute.Children(func() { ui.Icon(c, volIcon).Size(16, 16).TextColor(th.TextSub) })
-							if mute.Clicked() {
-								if state.Volume > 0.001 {
-									state.LastVolume = state.Volume
-									state.Volume = 0
+							mute := ui.ButtonBase().Key("pb_mute").Label("静音或恢复音量").Tooltip("静音 / 恢复音量").
+								Style(style.Width(24), style.Height(24), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer))
+							mute.Children(func() {
+								ui.Icon(func() *ui.SVG {
+									if state.Volume.Get() <= 0.001 {
+										return icons.VolumeMute
+									}
+									return icons.Volume
+								}).Style(style.Width(16), style.Height(16), style.TextColor(th.TextSub))
+							})
+							mute.OnClick(func() {
+								cur := state.Volume.Peek()
+								if cur > 0.001 {
+									state.LastVolume = cur
+									cur = 0
 								} else {
-									state.Volume = state.LastVolume
-									if state.Volume <= 0 {
-										state.Volume = 0.8
+									cur = state.LastVolume
+									if cur <= 0 {
+										cur = 0.8
 									}
 								}
-								state.VolumePushed = state.Volume
-								eng.SetVolume(state.Volume)
-							}
+								state.VolumePushed = cur
+								state.Volume.Set(cur)
+								eng.SetVolume(cur)
+							})
 
-							volSlider := ui.Slider(c.Key("pb_volume_slider"), &state.Volume, 0, 1).Width(74).Cursor(ui.CursorPointer)
-							if volSlider.Changed() {
-								eng.SetVolume(state.Volume)
-								state.VolumePushed = state.Volume
-							} else if engVol := eng.Volume(); engVol != state.VolumePushed {
-								// The volume changed elsewhere, by a hotkey
-								// or a media key: the slider follows.
-								state.Volume = engVol
-								state.VolumePushed = engVol
-							}
+							volSlider := ui.Slider(state.Volume, 0, 1).Key("pb_volume_slider").Style(style.Width(74), style.Cursor(style.CursorPointer))
+							volSlider.OnChange(func() {
+								v := state.Volume.Peek()
+								state.VolumePushed = v
+								eng.SetVolume(v)
+							})
 						})
 
-						// Lyrics Toggle Button
-						lrcBtn := ui.ButtonBase(c.Key("pb_btn_lyric")).
+						// Desktop Lyrics Toggle Button
+						lrcBtn := ui.ButtonBase().Key("pb_btn_lyric").
 							Label("pb_btn_lyric").
-							Size(28, 28).
-							Radius(6).
-							Center().
-							Cursor(ui.CursorPointer).
-							Tooltip("桌面悬浮歌词").
-							Transition(ui.ElementTransition{Colors: true, Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
-
+							Style(style.Width(28), style.Height(28), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), colorAnim).
+							Tooltip("桌面悬浮歌词")
 						HoverLights(lrcBtn, th)
 						Scales(lrcBtn, 1, 0.9)
-						lrcBtn.Children(func() {
-							lrcCol := th.TextMain
-							if state.DesktopLyricsVisible {
-								lrcCol = th.PrimaryText()
+						lrcCol := ui.AnimateColorTo(func() style.Color {
+							if state.DesktopLyricsVisible.Get() {
+								return th.PrimaryText()
 							}
-							ui.Text(c, "词").
-								FontSize(16).Bold().
-								TextColor(lrcBtn.AnimateColor("lrc_icon", lrcCol, anim.Quick))
+							return th.TextMain
+						}, anim.Quick)
+						lrcBtn.Children(func() {
+							ui.Text("词").Style(style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(lrcCol.Get))
 						})
-						if lrcBtn.Clicked() {
+						lrcBtn.OnClick(func() {
 							if onToggleDesktopLyric != nil {
 								onToggleDesktopLyric()
 							}
-						}
-						// Queue Drawer Button & Popover (Requirement 4: 播放列表抽屉)
-						queueBtn := ui.ButtonBase(c.Key("pb_btn_queue")).Label("播放队列").
-							Size(32, 32).
-							Radius(8).
-							Center().
-							Cursor(ui.CursorPointer).
-							Tooltip("播放队列").
-							Transition(ui.ElementTransition{Colors: true, Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
+						})
 
-						if queueBtn.Hovered() || state.Queue.Open {
-							queueBtn.Background(th.HoverBg)
-						}
-						if queueBtn.Pressed() {
-							queueBtn.Background(th.ActiveBg)
-						}
+						// Queue Drawer Button & Popover
+						queueBtn := ui.ButtonBase().Key("pb_btn_queue").Label("播放队列").
+							Style(
+								style.Width(32), style.Height(32), style.Radius(8),
+								style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer),
+								style.Hover(style.Background(th.HoverBg)),
+								style.Pressed(style.Background(th.ActiveBg)),
+								style.Dynamic(func() style.Attr {
+									if state.Queue.Open.Get() {
+										return style.Background(th.HoverBg)
+									}
+									return style.Attr{}
+								}),
+								colorAnim,
+							).Tooltip("播放队列")
 						Scales(queueBtn, 1, 0.9)
 						queueBtn.Children(func() {
-							qCol := th.TextMain
-							if state.Queue.Open {
-								qCol = th.PrimaryText()
-							}
-							ui.Icon(c, icons.Playlist).Size(16, 16).TextColor(qCol)
+							ui.Icon(icons.Playlist).Style(
+								style.Width(16), style.Height(16),
+								style.TextColor(func() style.Color {
+									if state.Queue.Open.Get() {
+										return th.PrimaryText()
+									}
+									return th.TextMain
+								}),
+							)
 						})
-						if queueBtn.Clicked() {
-							state.Queue.Open = !state.Queue.Open
-						}
+						queueBtn.OnClick(func() {
+							state.Queue.Open.Set(!state.Queue.Open.Peek())
+						})
 
 						queueTheme := th
 						if state.ShowLyrics {
 							palette := *th
-							palette.CardBg = ui.Hex("#343434")
+							palette.CardBg = style.Hex("#343434")
 							queueTheme = &palette
 						}
-						renderQueueDrawer(c, queueTheme, queueBtn, eng, &state.Queue, getImage, st, redraw, barHeight)
+						renderQueueDrawer(queueTheme, queueBtn, eng, &state.Queue, state.ActiveBar, sigs, getImage, st, redraw, barHeightFn)
 					})
 			})
 	})

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"musicgo/internal/plugin"
 	"musicgo/internal/store"
@@ -53,6 +54,33 @@ type PluginManagerViewState struct {
 	loginCloseReq   bool
 	loginStatesRev  uint64
 	loginStatesBusy bool
+
+	// UI thread signals
+	localPathSig  *ui.Signal[string]
+	networkURLSig *ui.Signal[string]
+	loginOpenSig  *ui.Signal[bool]
+	uiVer         *ui.Signal[uint64]
+}
+
+func (s *PluginManagerViewState) ensureSignals() {
+	if s.localPathSig == nil {
+		s.localPathSig = ui.NewSignal(s.LocalPath)
+	}
+	if s.networkURLSig == nil {
+		s.networkURLSig = ui.NewSignal(s.NetworkURLValue())
+	}
+	if s.loginOpenSig == nil {
+		s.loginOpenSig = ui.NewSignal(s.LoginOpen())
+	}
+	if s.uiVer == nil {
+		s.uiVer = ui.NewSignal[uint64](0)
+	}
+}
+
+func (s *PluginManagerViewState) bumpUI() {
+	if s.uiVer != nil {
+		s.uiVer.Set(s.uiVer.Peek() + 1)
+	}
 }
 
 func (s *PluginManagerViewState) SetLocalInstaller(show bool) {
@@ -185,223 +213,241 @@ func (s *PluginManagerViewState) CleanConfirmed() bool {
 	return s.CleanConfirm
 }
 
-// RenderPluginManager renders the modern MusicFree plugin management view with source testing and cleanup
+// RenderPluginManager renders the modern MusicFree plugin management view with source testing and cleanup.
 func RenderPluginManager(
-	c *ui.Context,
 	th *theme.Theme,
 	state *PluginManagerViewState,
 	pluginMgr *plugin.Manager,
 	configMgr *store.ConfigManager,
+	sigs components.PlaybackSignals,
 	getImage func(string) *ui.Bitmap,
 	invalidate func(),
 ) {
-	var plugins []plugin.PluginMeta
-	if pluginMgr != nil {
-		plugins = pluginMgr.ListPlugins()
-	}
-
-	statusMsg, isError := state.Status()
-	showNetModal := state.NetModalShown()
-	networkURL := state.NetworkURLValue()
-
+	state.ensureSignals()
 	maybeRefreshLoginStates(state, pluginMgr, invalidate)
 
-	ui.Scroll(c).
-		Fill().
-		Padding(24, components.PagePadding(c), 32, components.PagePadding(c)).
-		Gap(14).
+	touchData := func() {
+		_ = state.uiVer.Get()
+		if sigs.DataVer != nil {
+			_ = sigs.DataVer.Get()
+		}
+	}
+
+	ui.ScrollView().
+		Style(style.Width(style.Fill), style.Height(style.Fill), components.PagePaddingAttr(), style.Gap(14)).
 		Children(func() {
 			// 1. Installed plugins & Counter
-			ui.Row(c).FillWidth().Wrap().MinHeight(36).AlignItems(ui.Center).Children(func() {
-				components.PageTitle(c, th, "插件管理")
-				ui.Box(c).Width(10)
-				ui.Badge(c, fmt.Sprintf("%d 个已启用", len(plugins)))
-				ui.Spacer(c)
-
-				// Status message
-				if statusMsg != "" {
-					msgCol := th.TextSub
-					if isError {
-						msgCol = th.Danger
+			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.MinHeight(36), style.Align(style.Center)).Children(func() {
+				components.PageTitle(th, "插件管理")
+				ui.Box().Style(style.Width(10))
+				ui.Badge(func() string {
+					touchData()
+					if pluginMgr == nil {
+						return "0 个已启用"
 					}
-					ui.Text(c, statusMsg).FontSize(12).TextColor(msgCol)
-				}
+					return fmt.Sprintf("%d 个已启用", len(pluginMgr.ListPlugins()))
+				})
+				ui.Spacer()
+
+				ui.Show(func() bool {
+					touchData()
+					msg, _ := state.Status()
+					return msg != ""
+				}, func() {
+					ui.Text(func() string {
+						touchData()
+						msg, _ := state.Status()
+						return msg
+					}).Style(
+						style.FontSize(12),
+						style.TextColor(func() style.Color {
+							touchData()
+							_, isErr := state.Status()
+							if isErr {
+								return th.Danger
+							}
+							return th.TextSub
+						}),
+					)
+				})
 			})
 
 			// 2. Action Operations Bar
-			ui.Row(c).FillWidth().Wrap().MinHeight(36).AlignItems(ui.Center).Gap(10).Children(func() {
-				// Install buttons
-				localBtn := components.Button(c, "从本地安装").Padding(0, 16).Cursor(ui.CursorPointer)
-				if localBtn.Clicked() {
+			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.MinHeight(36), style.Align(style.Center), style.Gap(10)).Children(func() {
+				components.Button("从本地安装").Key("pm_install_local").OnClick(func() {
 					state.SetShowNetModal(false)
 					state.SetLocalInstaller(true)
 					state.SetStatus("", false)
-				}
+					state.bumpUI()
+				})
 
-				netBtn := components.Button(c, "从网络安装").Padding(0, 16).Cursor(ui.CursorPointer)
-				if netBtn.Clicked() {
+				components.Button("从网络安装").Key("pm_install_net").OnClick(func() {
 					state.SetShowNetModal(true)
 					state.SetLocalInstaller(false)
 					state.SetStatus("", false)
-				}
+					state.bumpUI()
+				})
 
-				ui.Spacer(c)
+				ui.Spacer()
 
-				// "一键清理失效音源" button (Requirement 5)
-				cleanLabel := "一键清理失效插件"
-				if state.CleanConfirmed() {
-					cleanLabel = "再次点击确认清理"
-				}
-				cleanBtn := components.Button(c.Key("clean_plugins"), cleanLabel)
-
-				if cleanBtn.Clicked() && !state.BatchCleaning() && pluginMgr != nil {
-					if !state.CleanConfirmed() {
-						// The plugins are only removed when the user says so
-						// twice: a network that is down must not take every
-						// plugin with it.
-						state.SetCleanConfirm(true)
-						state.SetStatus("将只移除检测到音源失效的插件，请再次点击确认", false)
-					} else {
+				ui.DynamicOn(func() bool {
+					touchData()
+					return state.CleanConfirmed()
+				}, func(confirmed bool) {
+					cleanLabel := "一键清理失效插件"
+					if confirmed {
+						cleanLabel = "再次点击确认清理"
+					}
+					components.Button(cleanLabel).Key("clean_plugins").OnClick(func() {
+						if state.BatchCleaning() || pluginMgr == nil {
+							return
+						}
+						if !state.CleanConfirmed() {
+							state.SetCleanConfirm(true)
+							state.SetStatus("将只移除检测到音源失效的插件，请再次点击确认", false)
+							state.bumpUI()
+							return
+						}
 						state.SetBatchClean(true)
 						state.SetStatus("正在全量检测并清理失效音源插件...", false)
+						state.bumpUI()
 
 						go func() {
 							ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 							defer cancel()
 
-							var cleanedCount int
-							var checkedCount int
+							var cleanedCount, checkedCount int
 							for _, p := range pluginMgr.ListPlugins() {
-								// 内置插件不参与清理：它们没有本地副本可卸
 								if pluginMetaIsBuiltin(p) {
 									continue
 								}
 								res := pluginMgr.TestPlugin(ctx, p.Platform)
 								checkedCount++
 								state.SetTestStatus(p.Platform, res.Message, res.Broken)
-
 								if res.Broken {
 									_ = pluginMgr.RemovePlugin(p.Platform)
 									cleanedCount++
 								}
 							}
-
 							state.SetBatchClean(false)
 							state.SetStatus(fmt.Sprintf("检测完成: 共检测 %d 个插件, 清理失效音源 %d 个", checkedCount, cleanedCount), false)
-
 							if invalidate != nil {
 								invalidate()
 							}
 						}()
-					}
-				}
+					})
+				})
 			})
 
-			if state.LocalInstallerShown() {
-				// 3. Local plugin installer
-				ui.Row(c).FillWidth().Wrap().MinHeight(36).AlignItems(ui.Center).Gap(10).Children(func() {
-					ui.Text(c, "本地插件路径:").FontSize(12).Bold().TextColor(th.TextMain)
-					ui.TextInputBase(c.Key("local_plugin_path"), &state.LocalPath).
-						Label("本地插件路径").
-						Grow(1).MinWidth(80).Shrink(1).
+			// 3. Local plugin installer
+			ui.Show(func() bool {
+				touchData()
+				return state.LocalInstallerShown()
+			}, func() {
+				ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.MinHeight(36), style.Align(style.Center), style.Gap(10)).Children(func() {
+					ui.Text("本地插件路径").Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(th.TextMain))
+					ui.TextInputBase(state.localPathSig).
 						Placeholder("输入 .js 插件文件的绝对路径").
-						TextColor(th.TextMain)
+						Key("local_plugin_path").
+						Label("本地插件路径").
+						Style(style.Grow(1), style.MinWidth(80), style.Shrink(1), style.TextColor(th.TextMain))
 
-					installBtn := components.PrimaryButton(c.Key("local_plugin_install"), th, "安装").
-						Padding(0, 14).
-						Cursor(ui.CursorPointer)
-					if installBtn.Clicked() {
-						path := strings.TrimSpace(state.LocalPath)
+					components.PrimaryButton(th, "安装").Key("local_plugin_install").Style(style.Padding(0, 14)).OnClick(func() {
+						path := strings.TrimSpace(state.localPathSig.Peek())
+						state.LocalPath = path
 						if path == "" {
 							state.SetStatus("请填写本地插件文件的路径", true)
-						} else {
-							go func() {
-								installLocalPlugin(state, pluginMgr, path)
-								if invalidate != nil {
-									invalidate()
-								}
-							}()
+							state.bumpUI()
+							return
 						}
-					}
+						go func() {
+							installLocalPlugin(state, pluginMgr, path)
+							if invalidate != nil {
+								invalidate()
+							}
+						}()
+					})
 				})
-
-			}
+			})
 
 			// 4. Optional inline network installer modal
-			if showNetModal {
-				ui.Row(c.Key("net_install_card")).
-					FillWidth().Wrap().
-					Background(th.CardBg).
-					Radius(12).
-					Border(1, th.Border).
-					Padding(10, 14).
-					AlignItems(ui.Center).
-					Gap(10).
+			ui.Show(func() bool {
+				touchData()
+				return state.NetModalShown()
+			}, func() {
+				ui.Row().Key("net_install_card").
+					Style(style.Width(style.Fill), style.Wrap(true), style.Background(th.CardBg), style.Radius(12), style.BorderWidth(1), style.BorderColor(th.Border), style.Padding(10, 14), style.Align(style.Center), style.Gap(10)).
 					Children(func() {
-						ui.Text(c, "网络地址:").FontSize(12).Bold().TextColor(th.TextMain)
-						ui.Row(c).
-							Grow(1).MinWidth(100).
-							Height(36).
-							Border(1, th.Border).
-							Radius(10).
-							Padding(0, 8).
-							AlignItems(ui.Center).
+						ui.Text("网络地址").Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(th.TextMain))
+						ui.Row().
+							Style(style.Grow(1), style.MinWidth(100), style.Height(36), style.BorderWidth(1), style.BorderColor(th.Border), style.Radius(10), style.Padding(0, 8), style.Align(style.Center)).
 							Children(func() {
-								ui.TextInputBase(c.Key("net_url_input"), &networkURL).
-									Label("插件网络地址").
-									Grow(1).
+								ui.TextInputBase(state.networkURLSig).
 									Placeholder("输入插件网络URL (http://... 或 https://...)").
-									TextColor(th.TextMain).
-									OnChange(func() { state.SetNetworkURL(networkURL) })
+									Key("net_url_input").
+									Label("插件网络地址").
+									Style(style.Grow(1), style.TextColor(th.TextMain)).
+									OnChange(func() { state.SetNetworkURL(state.networkURLSig.Peek()) })
 							})
 
-						confirmBtn := components.PrimaryButton(c, th, "下载并安装").
-							Padding(0, 12).
-							Cursor(ui.CursorPointer)
-						if confirmBtn.Clicked() && networkURL != "" {
-							state.SetNetworkURL(networkURL)
-							installFromRemoteURL(state, pluginMgr, networkURL)
-						}
+						components.PrimaryButton(th, "下载并安装").Key("net_install_confirm").Style(style.Padding(0, 12)).OnClick(func() {
+							rawURL := strings.TrimSpace(state.networkURLSig.Peek())
+							if rawURL != "" {
+								state.SetNetworkURL(rawURL)
+								installFromRemoteURL(state, pluginMgr, rawURL, invalidate)
+								state.bumpUI()
+							}
+						})
 
-						cancelBtn := components.Button(c, "取消").
-							Padding(0, 12).
-							Cursor(ui.CursorPointer)
-						if cancelBtn.Clicked() {
+						components.Button("取消").Key("net_install_cancel").Style(style.Padding(0, 12)).OnClick(func() {
 							state.SetShowNetModal(false)
-						}
+							state.bumpUI()
+						})
 					})
-			}
+			})
 
-			for _, group := range []struct {
-				title   string
-				builtin bool
-			}{{"平台登录", true}, {"音源插件", false}} {
-				ui.Text(c, group.title).FontSize(16).Bold().TextColor(th.TextMain)
-				count := 0
-				for _, meta := range plugins {
-					if pluginMetaIsBuiltin(meta) == group.builtin {
-						count++
-					}
+			// 5. Plugin groups
+			ui.Dynamic(func() {
+				touchData()
+				var plugins []plugin.PluginMeta
+				if pluginMgr != nil {
+					plugins = pluginMgr.ListPlugins()
 				}
-				if count == 0 {
-					ui.Text(c, "暂无"+group.title).FontSize(13).TextColor(th.TextMuted)
-					continue
-				}
-				ui.Grid(c).FillWidth().Columns(max(1, min(2, int((components.PageContentWidth(c)+16)/396)))).Gap(16).Children(func() {
+				for _, group := range []struct {
+					title   string
+					builtin bool
+				}{{"平台登录", true}, {"音源插件", false}} {
+					components.SectionHeader(th, group.title)
+					count := 0
 					for _, meta := range plugins {
 						if pluginMetaIsBuiltin(meta) == group.builtin {
-							renderPluginCard(c, th, state, meta, pluginMgr, configMgr, getImage, invalidate)
+							count++
 						}
 					}
-				})
-			}
+					if count == 0 {
+						ui.Text("暂无"+group.title).Style(style.FontSize(13), style.TextColor(th.TextMuted))
+						continue
+					}
+					ui.Box().Style(
+						style.Width(style.Fill), style.Gap(16),
+						style.Dynamic(func() style.Attr {
+							cols := max(1, min(2, int((components.PageContentWidth()+16)/396)))
+							return style.Columns(style.Repeat(cols, style.Fr(1)))
+						}),
+					).Children(func() {
+						for _, meta := range plugins {
+							if pluginMetaIsBuiltin(meta) == group.builtin {
+								renderPluginCard(th, state, meta, pluginMgr, configMgr, getImage, invalidate)
+							}
+						}
+					})
+				}
+			})
 		})
 
-	renderLoginModal(c, th, state, pluginMgr, configMgr, invalidate)
+	renderLoginModal(th, state, pluginMgr, configMgr, sigs, invalidate)
 }
 
-// pluginMetaIsBuiltin tells whether the plugin ships inside the app binary
-// (hints.builtin): it cannot be uninstalled or cleaned away.
 func pluginMetaIsBuiltin(meta plugin.PluginMeta) bool {
 	v, _ := meta.Hints["builtin"].(bool)
 	return v
@@ -412,32 +458,27 @@ func pluginMetaLogo(meta plugin.PluginMeta) string {
 	return v
 }
 
-func renderPluginCard(c *ui.Context, th *theme.Theme, state *PluginManagerViewState, meta plugin.PluginMeta, pm *plugin.Manager, configMgr *store.ConfigManager, getImage func(string) *ui.Bitmap, invalidate func()) {
+func renderPluginCard(th *theme.Theme, state *PluginManagerViewState, meta plugin.PluginMeta, pm *plugin.Manager, configMgr *store.ConfigManager, getImage func(string) *ui.Bitmap, invalidate func()) {
 	name := meta.Platform
 	loginMsg := state.LoginState(name)
 	supportsLogin := pm != nil && pm.SupportsLogin(name)
 	isBuiltin := pluginMetaIsBuiltin(meta)
-	ui.Column(c.Key("plugin_card_"+name)).Label("插件卡片："+name).MinWidth(0).MinHeight(164).Padding(18).Gap(12).
-		Background(th.CardBg).Border(1, th.Border).Radius(12).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-			logoBox := ui.Box(c).Size(40, 40).Shrink(0).Radius(10).Background(th.Background).Center()
-			logoBox.Children(func() {
-				if bm := getImage(pluginMetaLogo(meta)); bm != nil {
-					ui.Image(c, bm).Size(40, 40).Radius(10).Fit(ui.Contain)
-					return
-				}
-				ui.Icon(c, icons.Plugin).Size(22, 22).TextColor(th.TextSub)
+
+	ui.Column().Key("plugin_card_"+name).Label("插件卡片："+name).Style(style.MinWidth(0), style.MinHeight(164), style.Padding(18), style.Gap(12), style.Background(th.CardBg), style.BorderWidth(1), style.BorderColor(th.Border), style.Radius(12)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(12)).Children(func() {
+			ui.Box().Style(style.Width(40), style.Height(40), style.NoShrink(true), style.Radius(10), style.Overflow(style.Clip), style.Background(th.Background), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				components.CoverImage(getImage, pluginMetaLogo(meta), ui.Contain, 10, icons.Plugin, 22, th.TextSub)
 			})
-			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-				ui.Text(c, name).FontSize(15).Bold().TextColor(th.TextMain).SingleLine().Ellipsis("…")
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Text(name).Style(style.FontSize(15), style.FontWeight(style.Bold), style.TextColor(th.TextMain), style.SingleLine(true), style.Ellipsis("…"))
 				author := meta.Author
 				if author == "" {
 					author = "MusicFree 插件"
 				}
-				ui.Text(c, author).FontSize(12).TextColor(th.TextMuted).SingleLine().Ellipsis("…")
+				ui.Text(author).Style(style.FontSize(12), style.TextColor(th.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
 			})
 			if supportsLogin && loginMsg != "" {
-				ui.Badge(c, loginMsg).MaxWidth(96).Clip().Tooltip(loginMsg)
+				ui.Badge(loginMsg).Style(style.MaxWidth(96), style.Overflow(style.Clip)).Tooltip(loginMsg)
 			}
 		})
 		description := meta.Description
@@ -454,17 +495,20 @@ func renderPluginCard(c *ui.Context, th *theme.Theme, state *PluginManagerViewSt
 				description = "支持" + strings.Join(capabilities, "、") + "搜索"
 			}
 		}
-		ui.Text(c, description).FontSize(12).TextColor(th.TextSub).SingleLine().Ellipsis("…")
-		ui.Spacer(c)
-		ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(8).Children(func() {
+		ui.Text(description).Style(style.FontSize(12), style.TextColor(th.TextSub), style.SingleLine(true), style.Ellipsis("…"))
+		ui.Spacer()
+		ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Align(style.Center), style.Gap(8)).Children(func() {
 			version := meta.Version
 			if version != "" {
-				ui.Text(c, "v"+version).FontSize(11).TextColor(th.TextMuted).MaxWidth(85).SingleLine().Ellipsis("…")
+				ui.Text("v"+version).Style(style.FontSize(11), style.TextColor(th.TextMuted), style.MaxWidth(85), style.SingleLine(true), style.Ellipsis("…"))
 			}
-			ui.Spacer(c)
-			test := components.Button(c.Key("test_"+name), "测试音源").Padding(0, 12).Cursor(ui.CursorPointer)
-			if test.Clicked() && pm != nil {
+			ui.Spacer()
+			components.Button("测试音源").Key("test_"+name).Style(style.Padding(0, 12)).OnClick(func() {
+				if pm == nil {
+					return
+				}
 				state.SetTestStatus(name, "测试中...", false)
+				state.bumpUI()
 				go func() {
 					ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 					defer cancel()
@@ -474,38 +518,42 @@ func renderPluginCard(c *ui.Context, th *theme.Theme, state *PluginManagerViewSt
 						invalidate()
 					}
 				}()
-			}
+			})
 			if supportsLogin {
 				label, key := "扫码登录", "login_"+name
 				if loginMsg != "" {
 					label, key = "退出登录", "logout_"+name
 				}
-				loginBtn := components.Button(c.Key(key), label).Padding(0, 12).Cursor(ui.CursorPointer)
-				if loginBtn.Clicked() {
+				components.Button(label).Key(key).Style(style.Padding(0, 12)).OnClick(func() {
 					if loginMsg != "" {
 						logoutPlugin(state, pm, configMgr, name, invalidate)
 					} else {
 						beginPluginLogin(state, pm, configMgr, name, invalidate)
+						state.loginOpenSig.Set(true)
+						state.bumpUI()
 					}
-				}
+				})
 				if loginMsg != "" && configMgr != nil && pm.SupportsAccountData(name) {
-					useAccount := components.Button(c.Key("use_account_"+name), "使用账号").Padding(0, 12).Cursor(ui.CursorPointer)
-					if useAccount.Clicked() {
+					components.Button("使用账号").Key("use_account_"+name).Style(style.Padding(0, 12)).OnClick(func() {
 						_ = configMgr.UpdateAsync(func(cfg *store.AppConfig) {
 							cfg.AccountPlatform = name
 							cfg.LibraryMode = "account"
 						})
 						requestLoginRedraw(invalidate)
-					}
+					})
 				}
 			}
 			if !isBuiltin {
-				remove := ui.ButtonBase(c.Key("del_"+name)).Label("卸载"+name).Size(32, 32).Radius(8).Center().Cursor(ui.CursorPointer).Tooltip("卸载插件")
-				if remove.Hovered() {
-					remove.Background(th.HoverBg)
-				}
-				remove.Children(func() { ui.Icon(c, icons.Trash).Size(14, 14).TextColor(th.TextMuted) })
-				if remove.Clicked() && pm != nil {
+				remove := ui.ButtonBase().Key("del_"+name).Label("卸载"+name).
+					Style(style.Width(32), style.Height(32), style.Radius(8), style.Hover(style.Background(th.HoverBg)), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
+					Tooltip("卸载插件")
+				remove.Children(func() {
+					ui.Icon(icons.Trash).Style(style.Width(14), style.Height(14), style.TextColor(th.TextMuted))
+				})
+				remove.OnClick(func() {
+					if pm == nil {
+						return
+					}
 					go func() {
 						err := pm.RemovePlugin(name)
 						if err != nil {
@@ -517,7 +565,7 @@ func renderPluginCard(c *ui.Context, th *theme.Theme, state *PluginManagerViewSt
 							invalidate()
 						}
 					}()
-				}
+				})
 			}
 		})
 		if status, tested, broken := state.TestStatus(name); tested {
@@ -525,13 +573,11 @@ func renderPluginCard(c *ui.Context, th *theme.Theme, state *PluginManagerViewSt
 			if broken {
 				color = th.Danger
 			}
-			ui.Text(c, status).FontSize(11).TextColor(color).SingleLine().Ellipsis("…")
+			ui.Text(status).Style(style.FontSize(11), style.TextColor(color), style.SingleLine(true), style.Ellipsis("…"))
 		}
 	})
 }
 
-// installLocalPlugin loads a plugin from a file on disk, off the interface
-// thread.
 func installLocalPlugin(state *PluginManagerViewState, pm *plugin.Manager, path string) {
 	if pm == nil {
 		state.SetStatus("插件管理器未就绪", true)
@@ -547,7 +593,7 @@ func installLocalPlugin(state *PluginManagerViewState, pm *plugin.Manager, path 
 	state.SetStatus(fmt.Sprintf("成功安装插件: %s (v%s)", meta.Platform, meta.Version), false)
 }
 
-func installFromRemoteURL(state *PluginManagerViewState, pm *plugin.Manager, rawURL string) {
+func installFromRemoteURL(state *PluginManagerViewState, pm *plugin.Manager, rawURL string, invalidate func()) {
 	if pm == nil {
 		state.SetStatus("插件管理器未就绪", true)
 		return
@@ -556,6 +602,11 @@ func installFromRemoteURL(state *PluginManagerViewState, pm *plugin.Manager, raw
 	state.SetStatus("正在从网络下载插件...", false)
 
 	go func() {
+		defer func() {
+			if invalidate != nil {
+				invalidate()
+			}
+		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 

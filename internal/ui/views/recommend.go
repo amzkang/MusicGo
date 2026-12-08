@@ -2,11 +2,11 @@ package views
 
 import (
 	"context"
-	"fmt"
 	"sort"
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"musicgo/internal/download"
 	"musicgo/internal/player"
@@ -25,13 +25,11 @@ var recommendQueries = []string{"热门", "新歌", "经典", "轻音乐"}
 // searchTags are the quick searches the discovery page shows.
 var searchTags = []string{"周杰伦", "林俊杰", "陈奕迅", "华语热歌", "纯音乐", "摇滚"}
 
-// RecommendViewState holds state for recommend page
+// RecommendViewState holds state for recommend page.
 type RecommendViewState struct {
 	mu sync.RWMutex
 
 	activeCategory int
-	// platform narrows the list to one of the music sources, empty for
-	// all of them.
 	platform       string
 	songs          []plugin.MusicItem
 	isLoading      bool
@@ -41,14 +39,10 @@ type RecommendViewState struct {
 	seq            uint64
 	dailyDate      string
 	noSources      bool
-	// Scroll state is owned by the UI thread. Resets are applied before List
-	// starts building, never from one of its header controls during layout.
-	List      ui.ListState
-	resetList bool
 }
 
 // RecommendSnapshot binds the artwork, visible rows and playback callbacks to
-// the same generation and source filter for the whole frame.
+// the same generation and source filter.
 type RecommendSnapshot struct {
 	Songs     []plugin.MusicItem
 	Platforms []PlatformCount
@@ -82,19 +76,16 @@ func (s *RecommendViewState) Snapshot() RecommendSnapshot {
 	return out
 }
 
-// NewRecommendViewState creates initial recommend state
+// NewRecommendViewState creates initial recommend state.
 func NewRecommendViewState() *RecommendViewState {
 	return &RecommendViewState{}
 }
 
 // SetActiveCategory sets the tab of the discovery page that is shown.
-// Another tab holds other songs, so the source that was chosen no longer
-// means anything.
 func (s *RecommendViewState) SetActiveCategory(tab int) {
 	s.mu.Lock()
 	if s.activeCategory != tab {
 		s.platform = ""
-		s.resetList = true
 	}
 	s.activeCategory = tab
 	s.mu.Unlock()
@@ -104,9 +95,6 @@ func (s *RecommendViewState) SetActiveCategory(tab int) {
 // shows all of them again when it is empty.
 func (s *RecommendViewState) SetPlatformFilter(source string) {
 	s.mu.Lock()
-	if s.platform != source {
-		s.resetList = true
-	}
 	s.platform = source
 	s.mu.Unlock()
 }
@@ -118,7 +106,6 @@ type PlatformCount struct {
 	Count int
 }
 
-// sourceOf names the music source a song comes from, as the list shows it.
 func sourceOf(item plugin.MusicItem) string {
 	if item.Platform == "" {
 		return "网络"
@@ -225,7 +212,6 @@ func (s *RecommendViewState) SelectCategory(tab int, pm *plugin.Manager, invalid
 	s.activeCategory = tab
 	if changed {
 		s.platform = ""
-		s.resetList = true
 	}
 	s.mu.Unlock()
 
@@ -234,190 +220,279 @@ func (s *RecommendViewState) SelectCategory(tab int, pm *plugin.Manager, invalid
 	}
 }
 
-// RenderRecommend renders the modern native MyGo music discovery and recommendation page
+type recommendListRow struct {
+	key   string
+	kind  int // 0: header, 1: song, 2: footer
+	index int
+	song  plugin.MusicItem
+}
+
+// RenderRecommend renders the modern native MyGo music discovery and recommendation page.
 func RenderRecommend(
-	c *ui.Context,
 	th *theme.Theme,
 	state *RecommendViewState,
 	eng *player.Engine,
 	pm *plugin.Manager,
 	st *store.Store,
 	dlMgr *download.Manager,
+	sigs components.PlaybackSignals,
 	getImage func(string) *ui.Bitmap,
 	getBackdrop func(string) *ui.Bitmap,
 	invalidate func(),
 	onSearchTag func(tag string),
 	navigate func(string),
 ) {
-	snap := state.Snapshot()
-	compact := components.PageWidth(c) < 836
-	padding, heroHeight, artSize, titleSize := components.PagePadding(c), float32(208), float32(160), float32(34)
-	if compact {
-		heroHeight, artSize, titleSize = 152, 104, 28
-	}
-	var curSong *plugin.MusicItem
-	if eng != nil {
-		curSong = eng.CurrentSong()
-	}
-	songs := snap.Songs
-	hero := plugin.MusicItem{}
-	if len(songs) > 0 {
-		hero = songs[0]
-	}
+	state.Load(pm, invalidate)
 
-	var backdrop *ui.Bitmap
-	if hero.Artwork != "" && getBackdrop != nil {
-		backdrop = getBackdrop(hero.Artwork)
-	}
+	snapMemo := ui.NewMemoFunc(func() RecommendSnapshot {
+		if sigs.DataVer != nil {
+			_ = sigs.DataVer.Get()
+		}
+		return state.Snapshot()
+	}, nil)
 
-	state.mu.Lock()
-	resetList := state.resetList
-	state.resetList = false
-	state.mu.Unlock()
-	if resetList {
-		state.List = ui.ListState{}
-	}
-	ui.List(c, &state.List, len(songs)+1, func(row int) {
-		if row > 0 {
-			i := row - 1
-			item := songs[i]
+	rowsMemo := ui.NewMemoFunc(func() []recommendListRow {
+		songs := snapMemo.Get().Songs
+		rows := make([]recommendListRow, 0, len(songs)+2)
+		rows = append(rows, recommendListRow{key: "__header__", kind: 0})
+		for i, item := range songs {
+			rows = append(rows, recommendListRow{
+				key:   string(item.Key()),
+				kind:  1,
+				index: i,
+				song:  item,
+			})
+		}
+		rows = append(rows, recommendListRow{key: "__footer__", kind: 2})
+		return rows
+	}, nil)
+
+	catSig := ui.NewSignal(snapMemo.Peek().Category)
+	ui.Watch(func() int { return snapMemo.Get().Category }, func(cat, _ int) {
+		catSig.Set(cat)
+	})
+
+	ui.List(rowsMemo, func(r recommendListRow) string { return r.key }, func(row recommendListRow, _ ui.ListRow) {
+		switch row.kind {
+		case 2:
+			ui.Box().Style(style.Width(style.Fill), style.Height(func() style.Length {
+				return style.Px(components.ChromeBottom())
+			}))
+			return
+		case 1:
 			var play func()
 			if eng != nil {
-				play = func() { eng.SetQueue(songs, i) }
+				play = func() {
+					songs := snapMemo.Peek().Songs
+					if row.index >= 0 && row.index < len(songs) {
+						eng.SetQueue(songs, row.index)
+					}
+				}
 			}
-			renderMusicRow(c.Key(fmt.Sprintf("curated_row_%d", i)), th, item, songRowOptions{Index: i, Current: curSong != nil && curSong.Key() == item.Key(), Play: play}, eng, st, dlMgr, getImage, invalidate, nil, nil)
+			renderMusicRow(th, row.song, songRowOptions{Index: row.index, Play: play}, eng, st, dlMgr, sigs, getImage, invalidate, nil, nil)
 			return
 		}
-		sectionGap := float32(18)
-		if compact {
-			sectionGap = 14
-		}
-		ui.Column(c).FillWidth().Gap(sectionGap).Padding(0, 0, sectionGap, 0).Children(func() {
-			// Clear artwork anchors the card; the backdrop follows the lyric page.
+
+		// Header row (kind == 0)
+		ui.Column().Style(
+			style.Width(style.Fill),
+			style.Dynamic(func() style.Attr {
+				gap := float32(18)
+				if components.PageWidth() < 836 {
+					gap = 14
+				}
+				return style.Of(style.Gap(gap), style.Padding(components.ChromeTop(), 0, gap, 0))
+			}),
+		).Children(func() {
 			heroText, heroMuted := th.TextMain, th.TextSub
-			ui.Row(c).Label("推荐唱片").FillWidth().Height(heroHeight).Shrink(0).Clip().Radius(16).
-				Background(th.CardBg).Draw(func(p *ui.Painter, r ui.Rect) {
-				components.DrawArtworkBackdrop(p, r, th, backdrop, 16)
-			}).Padding(0, padding).AlignItems(ui.Center).Gap(20).Children(func() {
-				// Keep the card's focus feedback local to its controls.
-				focusRing := func(button ui.Element) {
-					focused := button.FocusVisible()
-					button.FocusRing(false).DrawOver(func(p *ui.Painter, r ui.Rect) {
-						if focused {
-							p.Stroke(ui.Rect{X: r.X - 3, Y: r.Y - 3, W: r.W + 6, H: r.H + 6}, heroText, 23, 1.5)
-						}
-					})
+			getHeroBackdrop := func() *ui.Bitmap {
+				songs := snapMemo.Get().Songs
+				if len(songs) > 0 && songs[0].Artwork != "" && getBackdrop != nil {
+					return getBackdrop(songs[0].Artwork)
 				}
-				ui.Column(c).Grow(1).MinWidth(0).Gap(12).Children(func() {
-					heroTitle, heroSub := "听见，心之所向。", "搜索喜欢的歌手，开始今天的音乐。"
-					if len(songs) > 0 {
-						heroTitle, heroSub = hero.Title, hero.Artist
+				return nil
+			}
+			renderRecommendationHero(th, getHeroBackdrop, func(artSize, titleSize float32) {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(10)).Children(func() {
+					ui.Text(func() string {
+						songs := snapMemo.Get().Songs
+						if len(songs) > 0 {
+							return songs[0].Title
+						}
+						return "听见，心之所向。"
+					}).Style(style.FontSize(titleSize), style.FontWeight(style.Bold), style.TextColor(heroText), style.SingleLine(true), style.Ellipsis("…"))
+
+					ui.Text(func() string {
+						songs := snapMemo.Get().Songs
+						if len(songs) == 0 {
+							return "搜索喜欢的歌手，开始今天的音乐。"
+						}
+						hero := songs[0]
+						sub := hero.Artist
 						if hero.Album != "" && hero.Album != hero.Title {
-							heroSub += " / " + hero.Album
+							sub += " / " + hero.Album
 						}
-					}
-					ui.Text(c, heroTitle).FontSize(titleSize).Bold().TextColor(heroText).SingleLine().Ellipsis("…")
-					ui.Text(c, heroSub).FontSize(13).TextColor(heroMuted).SingleLine().Ellipsis("…")
-					ui.Row(c).Margin(8, 0, 0, 0).AlignItems(ui.Center).Gap(10).Children(func() {
-						play := components.HeroButton(c.Key("rec_play_all"), th, "播放全部", true).Disabled(len(songs) == 0 || eng == nil)
-						if play.Clicked() && len(songs) > 0 && eng != nil {
-							eng.SetQueue(songs, 0)
+						return sub
+					}).Style(style.FontSize(13), style.TextColor(heroMuted), style.SingleLine(true), style.Ellipsis("…"))
+
+					ui.Row().Style(style.Margin(6, 0, 0, 0), style.Align(style.Center), style.Gap(10)).Children(func() {
+						components.HeroButton(th, "播放全部", true).Key("rec_play_all").
+							Disabled(func() bool { return eng == nil || len(snapMemo.Get().Songs) == 0 }).
+							OnClick(func() {
+								songs := snapMemo.Peek().Songs
+								if len(songs) > 0 && eng != nil {
+									eng.SetQueue(songs, 0)
+								}
+							})
+
+						isFav := func() bool {
+							songs := snapMemo.Get().Songs
+							return len(songs) > 0 && st != nil && st.IsFavorite(songs[0].Key())
 						}
-						isFav := len(songs) > 0 && st != nil && st.IsFavorite(hero.Key())
-						favIcon, favLabel, favColor := icons.HeartOutline, "收藏首曲", th.TextMain
-						if isFav {
-							favIcon, favLabel, favColor = icons.Heart, "已收藏首曲", th.PrimaryText()
-						}
-						favorite := ui.ButtonBase(c.Key("rec_favorite")).Label(favLabel).Tooltip(favLabel).Size(40, 40).Radius(20).
-							Border(1, th.TextSub.Alpha(0.55)).Center().Disabled(len(songs) == 0 || st == nil).Cursor(ui.CursorPointer).
-							Transition(ui.ElementTransition{Colors: true, Duration: 140 * time.Millisecond, Ease: ui.EaseOut})
-						focusRing(favorite)
-						if favorite.Hovered() {
-							favorite.Background(th.HoverBg)
-						}
-						favorite.Children(func() { ui.Icon(c, favIcon).Size(16, 16).TextColor(favColor) })
-						if favorite.Clicked() && st != nil && len(songs) > 0 {
-							st.ToggleFavoriteAsync(hero, invalidate)
-						}
+						favorite := ui.ButtonBase().Key("rec_favorite").
+							Label(func() string {
+								if isFav() {
+									return "已收藏首曲"
+								}
+								return "收藏首曲"
+							}).
+							Tooltip(func() string {
+								if isFav() {
+									return "已收藏首曲"
+								}
+								return "收藏首曲"
+							}).
+							FocusRingColor(heroText).
+							Style(
+								style.Width(40), style.Height(40), style.Radius(20),
+								style.BorderWidth(1), style.BorderColor(th.TextSub.Alpha(0.55)),
+								style.Hover(style.Background(th.HoverBg)),
+								style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer),
+								ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true}),
+							).
+							Disabled(func() bool { return st == nil || len(snapMemo.Get().Songs) == 0 })
+
+						favorite.Children(func() {
+							ui.Icon(func() *ui.SVG {
+								if isFav() {
+									return icons.Heart
+								}
+								return icons.HeartOutline
+							}).Style(
+								style.Width(16), style.Height(16),
+								style.TextColor(func() style.Color {
+									if isFav() {
+										return th.PrimaryText()
+									}
+									return th.TextMain
+								}),
+							)
+						})
+						favorite.OnClick(func() {
+							songs := snapMemo.Peek().Songs
+							if st != nil && len(songs) > 0 {
+								st.ToggleFavoriteAsync(songs[0], invalidate)
+							}
+						})
 					})
 				})
-				var artwork *ui.Bitmap
-				if hero.Artwork != "" && getImage != nil {
-					artwork = getImage(hero.Artwork)
-				}
-				ui.Box(c).Label("推荐唱片封面").Size(artSize, artSize).Shrink(0).Radius(6).Clip().Center().Children(func() {
-					if artwork != nil {
-						ui.Image(c, artwork).Fill().Fit(ui.Contain)
-					} else {
-						ui.Icon(c, icons.Note).Size(artSize*0.24, artSize*0.24).TextColor(heroMuted)
-					}
-				})
+
+				ui.Box().Label("推荐唱片封面").
+					Style(style.Width(artSize), style.Height(artSize), style.NoShrink(true), style.Radius(8), style.Overflow(style.Clip), style.Background(th.ActiveBg), style.Align(style.Center), style.Justify(style.Center)).
+					Children(func() {
+						ui.Dynamic(func() {
+							songs := snapMemo.Get().Songs
+							art := ""
+							if len(songs) > 0 {
+								art = songs[0].Artwork
+							}
+							components.CoverImage(getImage, art, ui.Cover, 0, icons.Album, artSize*0.24, heroMuted)
+						})
+					})
 			})
 
-			// ==================== 3. Native Segmented Tabs ====================
-			activeCategory := snap.Category
-			ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(12).Children(func() {
-				tabs := renderTabs(c.Key("rec_tabs"), &activeCategory, "每日推荐", "热门", "新歌", "经典", "轻音乐")
-				if tabs.Changed() {
-					state.SetActiveCategory(activeCategory)
+			// Category tabs & quick search tags
+			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Align(style.Center), style.Gap(12)).Children(func() {
+				renderTabs(catSig, "每日推荐", "热门", "新歌", "经典", "轻音乐").Key("rec_tabs").OnChange(func() {
+					state.SetActiveCategory(catSig.Peek())
 					state.Reload(pm, invalidate)
-				}
-				if !compact {
-					ui.Spacer(c)
-					ui.Row(c).Wrap().MinWidth(0).Gap(16).AlignItems(ui.Center).Children(func() {
+				})
+				ui.Show(func() bool { return components.PageWidth() >= 836 }, func() {
+					ui.Spacer()
+					ui.Row().Style(style.Wrap(true), style.MinWidth(0), style.Gap(16), style.Align(style.Center)).Children(func() {
 						for _, tag := range searchTags {
 							currTag := tag
-							btn := ui.ButtonBase(c.Key("rec_tag_" + currTag)).Height(32).Center().Cursor(ui.CursorPointer)
-							col := th.TextSub
-							if btn.Hovered() || btn.FocusVisible() {
-								col = th.TextMain
-							}
-							btn.Children(func() { ui.Text(c, currTag).FontSize(12).TextColor(col) })
-							if btn.Clicked() && onSearchTag != nil {
-								onSearchTag(currTag)
-							}
+							btn := ui.ButtonBase().Key("rec_tag_"+currTag).Group().
+								Style(style.Height(32), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer))
+							btn.Children(func() {
+								ui.Text(currTag).Style(
+									style.FontSize(12), style.TextColor(th.TextSub),
+									style.GroupHover(style.TextColor(th.TextMain)),
+									style.GroupFocusWithin(style.TextColor(th.TextMain)),
+								)
+							})
+							btn.OnClick(func() {
+								if onSearchTag != nil {
+									onSearchTag(currTag)
+								}
+							})
+						}
+					})
+				})
+			})
+
+			// Loading / Error / Empty banners
+			ui.Dynamic(func() {
+				snap := snapMemo.Get()
+				songs := snap.Songs
+				if snap.Loading {
+					if len(songs) == 0 {
+						renderSongSkeleton(th)
+						return
+					}
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+						ui.Spinner().Label("正在更新").Style(style.TextColor(th.TextSub))
+						ui.Text("正在更新推荐").Style(style.FontSize(12), style.TextColor(th.TextSub))
+					})
+				}
+				if snap.Error != "" {
+					ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(12), style.Align(style.Center)).Children(func() {
+						message := snap.Error
+						if len(songs) > 0 {
+							message = "更新失败，正在显示上次推荐"
+						}
+						color := th.Danger
+						if snap.NoSources {
+							color = th.TextSub
+						}
+						ui.Text(message).Style(style.MinWidth(0), style.FontSize(13), style.TextColor(color))
+						if snap.NoSources {
+							components.Button("管理插件").Key("rec_plugins").OnClick(func() {
+								if navigate != nil {
+									navigate("plugins")
+								}
+							})
+						} else {
+							components.Button("重试").Key("rec_retry").Disabled(snap.Loading).OnClick(func() {
+								state.Reload(pm, invalidate)
+							})
 						}
 					})
 				}
-			})
-
-			if snap.Loading {
-				if len(songs) == 0 {
-					renderSongSkeleton(c, th)
-					return
-				}
-				ui.Text(c, "正在更新推荐…").FontSize(12).TextColor(th.TextSub)
-			}
-			if snap.Error != "" {
-				ui.Row(c).FillWidth().Wrap().Gap(12).AlignItems(ui.Center).Children(func() {
-					message := snap.Error
-					if len(songs) > 0 {
-						message = "更新失败，正在显示上次推荐"
-					}
-					color := th.Danger
-					if snap.NoSources {
-						color = th.TextSub
-					}
-					ui.Text(c, message).MinWidth(0).FontSize(13).TextColor(color)
-					if snap.NoSources {
-						if components.Button(c.Key("rec_plugins"), "管理插件").Clicked() && navigate != nil {
-							navigate("plugins")
-						}
-					} else if components.Button(c.Key("rec_retry"), "重试").Disabled(snap.Loading).Clicked() {
-						state.Reload(pm, invalidate)
-					}
-				})
-			}
-			if len(songs) == 0 {
-				if snap.Error == "" {
+				if len(songs) == 0 && snap.Error == "" {
 					message := "暂无可展示的推荐曲目"
 					if snap.Source != "" {
 						message = "该音源暂无曲目"
 					}
-					components.EmptyState(c, th, icons.Note, message)
+					components.EmptyState(th, icons.Note, message)
 				}
-				return
-			}
+			})
 		})
-	}).Label("发现音乐").Grow(1).MinHeight(0).FillWidth().Padding(24, padding, 32, padding)
+	}).Style(
+		style.Grow(1), style.MinHeight(0), style.Width(style.Fill),
+		style.Dynamic(func() style.Attr {
+			pad := components.PagePadding()
+			return style.Padding(0, pad, 0, pad)
+		}),
+	).Label("发现音乐")
 }

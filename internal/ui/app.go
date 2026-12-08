@@ -6,8 +6,10 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"musicgo/internal/download"
 	"musicgo/internal/lyric"
@@ -20,7 +22,17 @@ import (
 	"musicgo/internal/ui/views"
 )
 
-// App is the root application state and controller for MusicGo
+const (
+	bitData uint32 = 1 << iota
+	bitSong
+	bitPlayState
+	bitPlayback
+	bitLyric
+	bitTheme
+	bitWindowState
+)
+
+// App is the root application state and controller for MusicGo.
 type App struct {
 	Theme        *theme.Theme
 	Player       *player.Engine
@@ -30,23 +42,33 @@ type App struct {
 	DesktopLyric *DesktopLyricWindow
 	Images       *ImageCache
 
-	// Invalidate draws the interface again. It is set when the window is
-	// ready; until then the requests to draw are remembered.
+	// Invalidate / updater schedule main-thread signal flushes.
 	Invalidate func()
 
-	mu            sync.RWMutex
-	pendingRedraw bool
+	mu          sync.RWMutex
+	updater     func(func())
+	pendingMask atomic.Uint32
+	flushQueued atomic.Bool
 
-	// UI Navigation
-	SelectedNav        string // "recommend", "personalized", "playlist", "search", "plugins", "history", "download", "settings"
-	SelectedPlaylistID string // "favorites", "history" or playlist id
-	lastNav            string // the page that was shown last
-	zoom               int
+	// Reactive UI signals
+	SelectedNav         *ui.Signal[string]
+	SelectedPlaylistID  *ui.Signal[string]
+	ShowFullScreenLyric *ui.Signal[bool]
+	largeLyric          *ui.Signal[bool]
+	ShowAccountMenu     *ui.Signal[bool]
+	zoom                *ui.Signal[int]
+	maximizedSig        *ui.Signal[bool]
+	fullScreenSig       *ui.Signal[bool]
+	desktopLyricVisible *ui.Signal[bool]
+	themeSeq            *ui.Signal[uint64]
+	songVer             *ui.Signal[uint64]
+	playStateVer        *ui.Signal[uint64]
+	playbackVer         *ui.Signal[uint64]
+	lyricVer            *ui.Signal[uint64]
+	dataVer             *ui.Signal[uint64]
+	lyricMoving         *ui.Signal[bool]
 
-	// lastPageKey names the page the content shows, as pageKey does, and
-	// pageDir is which way the switch to it went: 1 for a page below the
-	// one before in the sidebar, -1 for one above, 0 when the pages are
-	// side by side. The content transition uses them.
+	lastNav     string
 	lastPageKey string
 	pageDir     int
 
@@ -61,22 +83,12 @@ type App struct {
 	DownloadState     *views.DownloadViewState
 	DownloadMgr       *download.Manager
 	BarState          components.PlayerBarState
-
-	// AccountState backs the header account chip and the account mode of
-	//「我的音乐」; ShowAccountMenu opens the chip's popover.
-	AccountState    *views.AccountViewState
-	ShowAccountMenu bool
+	AccountState      *views.AccountViewState
 
 	// Full-screen Lyric Mode
-	ShowFullScreenLyric bool
-	largeLyric          bool
-	largeLyricState     components.LargeLyricState
-	lyricBackdrop       components.LyricBackdropState
-	lyricMotionReady    bool
-	lyricMotionOpen     bool
-	lyricMotionUntil    time.Time
-	lyricMotionSize     [2]float32
-	artworkSwipe        artworkSwipeState
+	largeLyricState components.LargeLyricState
+	lyricBackdrop   components.LyricBackdropState
+	artworkSwipe    artworkSwipeState
 
 	// Active lyrics
 	lyricMu     sync.RWMutex
@@ -90,27 +102,18 @@ type App struct {
 	sessionDone chan struct{}
 
 	// Window management callbacks
-	OnMin   func()
-	OnMax   func()
-	OnClose func()
-
-	// IsMaximized tells whether the window fills the screen. The header
-	// shows the glyph of the restored window while it does, so that the
-	// user sees what the button will do.
+	OnMin        func()
+	OnMax        func()
+	OnClose      func()
 	IsMaximized  func() bool
 	IsFullScreen func() bool
 
-	// HotkeyStatus tells whether the global shortcuts are bound, and why
-	// they are not when they are not. The second value is the state: off,
-	// ok or error.
-	HotkeyStatus func() (string, string)
-
-	// ToggleGlobalShortcuts binds the global shortcuts when the user asks
-	// for them, and gives them back to the system when the user does not.
+	// Global shortcut callbacks
+	HotkeyStatus          func() (string, string)
 	ToggleGlobalShortcuts func(enabled bool)
 }
 
-// NewApp creates the main UI application state
+// NewApp creates the main UI application state.
 func NewApp(
 	eng *player.Engine,
 	pm *plugin.Manager,
@@ -118,8 +121,6 @@ func NewApp(
 	cm *store.ConfigManager,
 	dl *download.Manager,
 ) *App {
-	// Window visibility belongs to this session, even when an older config
-	// saved the desktop lyrics as enabled.
 	_ = cm.UpdateAsync(func(cfg *store.AppConfig) { cfg.DesktopLyric.Enabled = false })
 	cfg := cm.Get()
 	th := theme.FromConfig(cfg)
@@ -131,31 +132,52 @@ func NewApp(
 
 	deskLyric := NewDesktopLyricWindow(eng, th, cm)
 
-	app := &App{
-		Theme:              th,
-		Player:             eng,
-		PluginMgr:          pm,
-		Store:              st,
-		ConfigMgr:          cm,
-		DesktopLyric:       deskLyric,
-		SelectedNav:        "recommend",
-		SelectedPlaylistID: "favorites",
-		HeaderState:        components.HeaderState{},
-		SearchState:        views.NewSearchViewState(),
-		PlaylistState:      views.NewPlaylistViewState(),
-		RecommendState:     views.NewRecommendViewState(),
-		PersonalizedState:  views.NewPersonalizedPageState(cm),
-		PluginState:        views.NewPluginManagerViewState(),
-		SettingsState:      views.NewSettingsViewState(),
-		DownloadState:      views.NewDownloadViewState(),
-		AccountState:       views.NewAccountViewState(),
-		BarState: components.PlayerBarState{
-			Volume:       eng.Volume(),
-			VolumePushed: eng.Volume(),
-		},
-	}
+	desktopVisibleSig := ui.NewSignal(false)
+	barState := components.NewPlayerBarState(eng.Volume())
+	barState.DesktopLyricsVisible = desktopVisibleSig
 
-	deskLyric.redraw = app.requestRedraw
+	app := &App{
+		Theme:               th,
+		Player:              eng,
+		PluginMgr:           pm,
+		Store:               st,
+		ConfigMgr:           cm,
+		DesktopLyric:        deskLyric,
+		SelectedNav:         ui.NewSignal("recommend"),
+		SelectedPlaylistID:  ui.NewSignal("favorites"),
+		ShowFullScreenLyric: ui.NewSignal(false),
+		largeLyric:          ui.NewSignal(false),
+		ShowAccountMenu:     ui.NewSignal(false),
+		zoom:                ui.NewSignal(0),
+		maximizedSig:        ui.NewSignal(false),
+		fullScreenSig:       ui.NewSignal(false),
+		desktopLyricVisible: desktopVisibleSig,
+		themeSeq:            ui.NewSignal[uint64](0),
+		songVer:             ui.NewSignal[uint64](0),
+		playStateVer:        ui.NewSignal[uint64](0),
+		playbackVer:         ui.NewSignal[uint64](0),
+		lyricVer:            ui.NewSignal[uint64](0),
+		dataVer:             ui.NewSignal[uint64](0),
+		lyricMoving:         ui.NewSignal(false),
+		HeaderState: components.HeaderState{
+			SearchQuery: ui.NewSignal(""),
+		},
+		SearchState:       views.NewSearchViewState(),
+		PlaylistState:     views.NewPlaylistViewState(),
+		RecommendState:    views.NewRecommendViewState(),
+		PersonalizedState: views.NewPersonalizedPageState(cm),
+		PluginState:       views.NewPluginManagerViewState(),
+		SettingsState:     views.NewSettingsViewState(),
+		DownloadState:     views.NewDownloadViewState(),
+		AccountState:      views.NewAccountViewState(),
+		BarState:          barState,
+	}
+	app.HeaderState.Maximized = app.maximizedSig
+	app.HeaderState.DataVer = app.dataVer
+
+	deskLyric.redraw = func() {
+		app.schedule(bitWindowState | bitData)
+	}
 	app.Images = NewImageCache(func() {
 		app.requestRedraw()
 	})
@@ -176,31 +198,26 @@ func NewApp(
 			if app.DesktopLyric != nil {
 				app.DesktopLyric.SetLyric(nil)
 			}
-			app.requestRedraw()
+			app.schedule(bitSong | bitLyric | bitPlayState)
 			return
 		}
-		// The artwork of the song that plays stays in the cache: the covers
-		// of the player bar and the lyric page must not load again because
-		// browsing filled the cache with the pictures of other pages.
 		app.Images.Pin(song.Artwork)
-		// The history is written on its own goroutine: the disk is slow and
-		// the interface must not wait for it.
 		state := eng.State()
 		if st != nil && (state == player.StateLoading || state == player.StatePlaying) {
 			s := song.Clone()
 			st.RunAsync(func() error { return st.AddHistory(s) }, app.requestRedraw)
 		}
-
 		app.startLyricForSong(*song)
-
-		app.requestRedraw()
+		app.schedule(bitSong | bitLyric | bitPlayState)
 	})
 
 	eng.AddStateChangeListener(func(player.State) {
-		app.requestRedraw()
+		app.schedule(bitPlayState)
 	})
 
-	eng.AddPlaybackListener(app.requestRedraw)
+	eng.AddPlaybackListener(func() {
+		app.schedule(bitPlayback)
+	})
 
 	if mode := player.Mode(cfg.PlaybackMode); mode >= player.ModeSequence && mode <= player.ModeShuffle {
 		eng.SetMode(mode)
@@ -209,8 +226,6 @@ func NewApp(
 		q := cfg.PlaybackQueue
 		eng.RestoreSession(player.PlaybackSession{Songs: q.Songs, Index: q.Index, Mode: player.Mode(cfg.PlaybackMode), PositionMs: q.PositionMs, ShuffleHistory: q.ShuffleHistory, ShuffleCursor: q.ShuffleCursor, ShuffleCandidate: q.ShuffleCandidate, NextIndices: q.NextIndices})
 	} else if st != nil {
-		// Older configurations have no saved queue. Use the library only
-		// for that first start, never to replace an intentionally empty queue.
 		favs, _ := st.ListFavorites()
 		if len(favs) > 0 {
 			eng.LoadQueue(favs, 0)
@@ -221,8 +236,6 @@ func NewApp(
 			}
 		}
 	}
-	// LoadQueue restores the selection without notifying listeners, so load
-	// its artwork and lyrics here even before the user starts playback.
 	if song := eng.CurrentSong(); song != nil {
 		app.Images.Pin(song.Artwork)
 		app.startLyricForSong(*song)
@@ -236,40 +249,109 @@ func NewApp(
 		app.requestRedraw()
 	})
 
-	// The discovery page gathers what the plugins offer.
 	app.RecommendState.Load(pm, app.requestRedraw)
-
 	app.startSessionPersistence()
 	return app
 }
 
-// SetInvalidate sets the function that draws the interface again. A redraw
-// that was asked for before the window was ready is done now.
-func (app *App) SetInvalidate(fn func()) {
-	app.mu.Lock()
-	app.Invalidate = fn
-	pending := app.pendingRedraw
-	app.pendingRedraw = false
-	app.mu.Unlock()
-
-	if pending && fn != nil {
-		fn()
+func (app *App) signals() components.PlaybackSignals {
+	return components.PlaybackSignals{
+		SongVer:      app.songVer,
+		PlayStateVer: app.playStateVer,
+		PlaybackVer:  app.playbackVer,
+		LyricVer:     app.lyricVer,
+		DataVer:      app.dataVer,
 	}
 }
 
-// requestRedraw asks for the interface to be drawn again. Before the window
-// is ready the request is remembered, so nothing is lost.
-func (app *App) requestRedraw() {
+// SetUpdater wires main-thread batched updates (typically mainWindow.Update).
+func (app *App) SetUpdater(fn func(func())) {
 	app.mu.Lock()
-	fn := app.Invalidate
-	if fn == nil {
-		app.pendingRedraw = true
-	}
+	app.updater = fn
 	app.mu.Unlock()
-
-	if fn != nil {
-		fn()
+	if app.Images != nil {
+		app.Images.SetUpdater(fn)
 	}
+	if fn != nil && app.pendingMask.Load() != 0 {
+		app.triggerFlush()
+	}
+}
+
+// SetInvalidate retains compatibility with callers that pass a simple redraw func.
+func (app *App) SetInvalidate(fn func()) {
+	app.mu.Lock()
+	app.Invalidate = fn
+	app.mu.Unlock()
+}
+
+func (app *App) schedule(bits uint32) {
+	app.pendingMask.Or(bits)
+	app.triggerFlush()
+}
+
+func (app *App) triggerFlush() {
+	app.mu.RLock()
+	updater := app.updater
+	inv := app.Invalidate
+	app.mu.RUnlock()
+
+	if updater != nil {
+		if app.flushQueued.CompareAndSwap(false, true) {
+			updater(func() {
+				app.flushQueued.Store(false)
+				app.flushSignals()
+			})
+		}
+		return
+	}
+	if inv != nil {
+		inv()
+	}
+}
+
+func (app *App) flushSignals() {
+	mask := app.pendingMask.Swap(0)
+	if mask == 0 {
+		return
+	}
+	if mask&bitTheme != 0 {
+		app.themeSeq.Set(app.themeSeq.Peek() + 1)
+	}
+	if mask&bitSong != 0 {
+		app.songVer.Set(app.songVer.Peek() + 1)
+	}
+	if mask&bitPlayState != 0 {
+		app.playStateVer.Set(app.playStateVer.Peek() + 1)
+	}
+	if mask&bitPlayback != 0 {
+		app.playbackVer.Set(app.playbackVer.Peek() + 1)
+	}
+	if mask&bitLyric != 0 {
+		app.lyricVer.Set(app.lyricVer.Peek() + 1)
+	}
+	if mask&bitData != 0 {
+		app.dataVer.Set(app.dataVer.Peek() + 1)
+	}
+	if mask&bitWindowState != 0 {
+		if app.IsMaximized != nil {
+			app.maximizedSig.Set(app.IsMaximized())
+		}
+		if app.IsFullScreen != nil {
+			app.fullScreenSig.Set(app.IsFullScreen())
+		}
+		if app.DesktopLyric != nil {
+			app.desktopLyricVisible.Set(app.DesktopLyric.IsVisible())
+		}
+	}
+}
+
+// NotifyWindowState updates window maximize / fullscreen / desktop-lyric signals.
+func (app *App) NotifyWindowState() {
+	app.schedule(bitWindowState)
+}
+
+func (app *App) requestRedraw() {
+	app.schedule(bitData)
 }
 
 // ActiveLyric returns the lyric of the song that plays, if it has one.
@@ -279,7 +361,6 @@ func (app *App) ActiveLyric() *lyric.ParsedLyric {
 	return app.activeLyric
 }
 
-// setActiveLyric puts the lyric of the song that plays.
 func (app *App) setActiveLyric(parsed *lyric.ParsedLyric) {
 	app.lyricMu.Lock()
 	app.activeLyric = parsed
@@ -298,17 +379,25 @@ func (app *App) ApplyTheme() {
 	cfg := app.ConfigMgr.SettingsSnapshot()
 	th := theme.FromConfig(cfg)
 	th.SetPlatformAccent(activePlatform(cfg))
+	app.mu.Lock()
 	app.Theme = th
+	app.mu.Unlock()
 	if app.DesktopLyric != nil {
 		app.DesktopLyric.SetTheme(th)
 	}
-	app.requestRedraw()
+	app.schedule(bitTheme | bitData)
+}
+
+func (app *App) currentTheme() *theme.Theme {
+	app.mu.RLock()
+	defer app.mu.RUnlock()
+	return app.Theme
 }
 
 // ToggleTheme switches between the light and the dark theme, and keeps the
 // choice in the configuration.
 func (app *App) ToggleTheme() {
-	if app.Theme.IsDark() {
+	if app.currentTheme().IsDark() {
 		_ = app.ConfigMgr.UpdateAsync(func(c *store.AppConfig) { c.SelectTheme("light") })
 	} else {
 		_ = app.ConfigMgr.UpdateAsync(func(c *store.AppConfig) { c.SelectTheme("dark") })
@@ -335,14 +424,17 @@ func (app *App) beginLyric(song plugin.MusicItem) (context.Context, uint64) {
 	}
 	return ctx, app.lyricSeq
 }
+
 func (app *App) startLyricForSong(song plugin.MusicItem) {
 	ctx, seq := app.beginLyric(song)
 	go app.fetchLyric(ctx, seq, song.Clone())
 }
+
 func (app *App) fetchLyricForSong(song plugin.MusicItem) {
 	ctx, seq := app.beginLyric(song)
 	app.fetchLyric(ctx, seq, song.Clone())
 }
+
 func (app *App) fetchLyric(ctx context.Context, seq uint64, song plugin.MusicItem) {
 	raw := song.RawLrc
 	if raw == "" {
@@ -352,7 +444,6 @@ func (app *App) fetchLyric(ctx context.Context, seq uint64, song plugin.MusicIte
 	if len(parsed.Lines) > 0 && !app.publishLyric(ctx, seq, song, parsed) {
 		return
 	}
-	// Keep bundled line lyrics visible while the worker requests richer timing.
 	if !parsed.HasWordTiming() && app.PluginMgr != nil && song.Platform != "" && song.Platform != "local" {
 		if result, err := app.PluginMgr.GetLyric(ctx, song); err == nil && result != nil {
 			if result.RawLrc != "" {
@@ -386,11 +477,13 @@ func (app *App) publishLyric(ctx context.Context, seq uint64, song plugin.MusicI
 		app.DesktopLyric.SetLyric(parsed)
 	}
 	app.lyricMu.Unlock()
-	app.requestRedraw()
+	app.schedule(bitLyric)
 	return true
 }
+
 func (app *App) Close() {
 	app.closeOnce.Do(func() {
+		app.SetUpdater(nil)
 		app.SetInvalidate(nil)
 		if app.SearchState != nil {
 			app.SearchState.Close()
@@ -432,182 +525,272 @@ func (app *App) Close() {
 	})
 }
 
-// View is the top-level MyGo native GPU rendering loop
-func (app *App) View(c *ui.Context) {
-	if app.PluginMgr != nil && app.PluginMgr.SetDiscoveryPlatform(activePlatform(app.ConfigMgr.SettingsSnapshot())) {
-		app.ApplyTheme()
-		if snap := app.SearchState.Snapshot(); snap.Query != "" {
-			app.SearchState.PerformSearch(app.PluginMgr, snap.Query, snap.Tab, app.requestRedraw)
+// View builds the retained MyGo 1.0 native GPU UI tree once when the window opens.
+func (app *App) View() {
+	c := ui.Current()
+	sizeReader := c.Size()
+
+	// Sync discovery platform / theme when config or plugins change.
+	ui.Watch(app.dataVer.Get, func(_, _ uint64) {
+		if app.PluginMgr != nil && app.PluginMgr.SetDiscoveryPlatform(activePlatform(app.ConfigMgr.SettingsSnapshot())) {
+			app.ApplyTheme()
+			if snap := app.SearchState.Snapshot(); snap.Query != "" {
+				app.SearchState.PerformSearch(app.PluginMgr, snap.Query, snap.Tab, app.requestRedraw)
+			}
 		}
-	}
-	components.TrackTooltips(c)
+		app.AccountState.MaybeRefresh(app.PluginMgr, app.ConfigMgr, app.requestRedraw)
+	})
+
+	// Zoom shortcuts
 	zoomLevels := [...]float32{0.8, 0.9, 1, 1.1, 1.25, 1.5}
-	switch {
-	case c.Shortcut(ui.Cmd, ui.KeyEqual) || c.Shortcut(ui.Cmd|ui.Shift, ui.KeyEqual):
-		app.zoom = min(app.zoom+1, len(zoomLevels)-3)
-	case c.Shortcut(ui.Cmd, ui.KeyMinus):
-		app.zoom = max(app.zoom-1, -2)
-	case c.Shortcut(ui.Cmd, ui.Key0):
-		app.zoom = 0
-	}
-	c.SetZoom(zoomLevels[app.zoom+2])
-	app.Images.BeginFrame()
-	defer app.Images.EndFrame()
-	th := app.Theme
-	c.SetTheme(th.ToMyGoTheme())
-	app.BarState.ShowLyrics = app.ShowFullScreenLyric
-	app.BarState.DesktopLyricsVisible = app.DesktopLyric != nil && app.DesktopLyric.IsVisible()
-	if app.IsMaximized != nil {
-		app.HeaderState.Maximized = app.IsMaximized()
-	}
-	if app.ShowFullScreenLyric {
-		c.OnShortcut(0, ui.KeyEscape, func() { app.ShowFullScreenLyric = false })
-	}
-	radius := float32(16)
-	if runtime.GOOS == "windows" || app.HeaderState.Maximized || app.IsFullScreen != nil && app.IsFullScreen() {
-		// Windows uses DWM's native window corners. Maximized/full-screen
-		// windows fill their entire rectangle on every platform.
-		radius = 0
-	}
-	root := ui.Box(c).Fill().Background(th.Background).Clip()
-	// Keep a stable sheet node so AnimatePose can move it in paint-only
-	// frames. Rebuild once at the end to release the covered/closed content.
-	w, height := c.Size()
-	size := [2]float32{w, height}
-	if app.lyricMotionReady && app.lyricMotionSize != size {
-		// Resizing settles the sheet and artwork into the new layout.
-		c.DisableAnimations()
-		app.lyricMotionUntil = time.Time{}
-	} else if app.lyricMotionReady && app.lyricMotionOpen != app.ShowFullScreenLyric {
-		app.lyricMotionUntil = c.Now().Add(anim.Immersive.Duration)
-		if app.ShowFullScreenLyric && app.largeLyric {
+	zoomIn := func() { app.zoom.Set(min(app.zoom.Peek()+1, len(zoomLevels)-3)) }
+	ui.Shortcut(ui.Cmd, ui.KeyEqual, zoomIn)
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyEqual, zoomIn)
+	ui.Shortcut(ui.Cmd, ui.KeyMinus, func() { app.zoom.Set(max(app.zoom.Peek()-1, -2)) })
+	ui.Shortcut(ui.Cmd, ui.Key0, func() { app.zoom.Set(0) })
+	ui.Effect(func() {
+		c.SetZoom(zoomLevels[app.zoom.Get()+2])
+	})
+
+	// Escape closes full-screen lyrics
+	ui.Show(app.ShowFullScreenLyric, func() {
+		ui.Shortcut(0, ui.KeyEscape, func() { app.ShowFullScreenLyric.Set(false) })
+	})
+
+	// Track window corner radius
+	radiusMemo := ui.NewMemo(func() float32 {
+		if runtime.GOOS == "windows" || app.maximizedSig.Get() || app.fullScreenSig.Get() {
+			return 0
+		}
+		return 16
+	})
+
+	c.Root().Style(
+		style.Background(style.Transparent),
+		style.Overflow(style.Clip),
+		style.Dynamic(func() style.Attr { return style.Radius(radiusMemo.Get()) }),
+	)
+
+	// Track immersive lyric sheet slide animation
+	ui.Watch(app.ShowFullScreenLyric.Get, func(open, prev bool) {
+		if open == prev {
+			return
+		}
+		if open && app.largeLyric.Peek() {
 			app.largeLyricState = components.LargeLyricState{}
 		}
-	}
-	app.lyricMotionReady = true
-	app.lyricMotionOpen = app.ShowFullScreenLyric
-	app.lyricMotionSize = size
-	moving := c.Now().Before(app.lyricMotionUntil) && !c.Preferences().ReduceMotion
-	if moving {
-		c.After(app.lyricMotionUntil.Sub(c.Now()))
-	}
-	offset := height
-	if app.ShowFullScreenLyric {
-		offset = 0
-	}
-	root.Children(func() {
-		// Keep the real library beneath the sheet until it is fully covered.
-		if moving || !app.ShowFullScreenLyric {
-			ui.Column(c.Key("library_layer")).Absolute().Top(0).Left(0).Fill().Children(func() {
-				app.renderLibrary(c)
-				app.renderPlayerBar(c, false)
-				if app.largeLyric {
-					app.renderTravellingArtwork(c, true)
-				}
+		if c.Preferences().ReduceMotion {
+			app.lyricMoving.Set(false)
+			return
+		}
+		app.lyricMoving.Set(true)
+		cancel := c.After(anim.Immersive.Duration, func() {
+			app.lyricMoving.Set(false)
+		})
+		ui.OnCleanup(cancel)
+	})
+
+	// Resizing settles the sheet and artwork into the new layout immediately.
+	ui.Watch(sizeReader.Get, func(sz, prev ui.Size) {
+		if prev.Width > 0 && sz != prev {
+			c.DisableAnimations()
+			app.lyricMoving.Set(false)
+		}
+	})
+
+	// Remount the shell only on rare theme changes so static hover/glass colors stay exact.
+	ui.DynamicOn(app.themeSeq.Get, func(_ uint64) {
+		th := app.currentTheme()
+		c.SetTheme(th.ToMyGoTheme())
+		root := ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(th.Background), style.Overflow(style.Clip))
+		root.Children(func() {
+			// Library layer stays mounted while hidden only during the sheet slide transition.
+			ui.Show(func() bool {
+				return app.lyricMoving.Get() || !app.ShowFullScreenLyric.Get()
+			}, func() {
+				ui.Column().Key("library_layer").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					app.renderLibrary(th)
+					ui.Box().Style(
+						style.Position(style.Absolute), style.Bottom(0), style.Left(0), style.Width(style.Fill),
+						style.Height(func() style.Length { return style.Px(components.PlayerBarHeight()) }),
+					).Children(func() {
+						app.renderPlayerBar(th, false)
+					})
+					ui.Show(app.largeLyric, func() {
+						app.renderTravellingArtwork(th, true)
+					})
+				})
 			})
-		}
-		if moving || app.ShowFullScreenLyric {
-			// Catch input over the exposed library during the transition. Moving
-			// the sheet must not activate the controls behind it.
-			ui.Box(c.Key("lyric_input_shield")).Absolute().Top(0).Left(0).Fill().Focusable().AutoFocus().OnClick(func() {})
-		}
-		// The stationary window supplies the rounded mask during motion.
-		sheet := ui.Box(c.Key("lyric_layer")).Absolute().Top(0).Left(0).Fill().Background(th.Background).Clip().
-			AnimatePose(ui.Pose{Y: offset}, anim.Immersive)
-		if moving {
-			sheet.Shadow(0, -6, 24, 0, ui.RGBA(0, 0, 0, 0.24))
-		} else {
-			sheet.Radius(radius)
-		}
-		if moving || app.ShowFullScreenLyric {
-			sheet.Label("歌词整页").Children(func() {
-				lyricTheme := th.ForLyrics()
-				components.RenderLyricBackdrop(c, th, app.Player.CurrentSong(), app.Images.GetBackdrop, &app.lyricBackdrop)
-				ui.Column(c).Absolute().Top(0).Left(0).Fill().Children(func() {
-					app.renderHeader(c, true)
-					ui.Box(c.Key("screen_lyrics")).Grow(1).MinHeight(0).FillWidth().Children(func() {
-						if app.largeLyric {
-							components.RenderLargeLyric(c, th, app.Player, app.ActiveLyric(), &app.BarState, &app.largeLyricState)
-						} else {
-							components.RenderFullScreenLyric(c, th, app.Player, app.ActiveLyric(), app.Images.Get, 0, false, &app.BarState)
-						}
-					})
-					app.renderPlayerBar(c, true)
-				})
-				label := "大字歌词"
-				if app.largeLyric {
-					label = "标准歌词"
-				}
-				button := ui.ButtonBase(c.Key("lyric_size_toggle")).Label(label).Absolute().Top(20).Right(24).
-					Height(32).Padding(0, 12).Radius(16).Background(lyricTheme.CardBg).Center().Cursor(ui.CursorPointer).Tooltip(label)
-				if button.Hovered() {
-					button.Background(lyricTheme.HoverBg)
-				}
-				largeColor, smallColor := lyricTheme.TextMuted, lyricTheme.TextMain
-				if app.largeLyric {
-					largeColor, smallColor = lyricTheme.TextMain, lyricTheme.TextMuted
-				}
-				button.Children(func() {
-					ui.Row(c).AlignItems(ui.End).Gap(3).Children(func() {
-						ui.Text(c, "大").FontSize(19).TextColor(largeColor)
-						ui.Text(c, "小").FontSize(13).TextColor(smallColor)
-					})
-				})
-				if button.Clicked() {
-					app.largeLyric = !app.largeLyric
-					if app.largeLyric {
-						app.largeLyricState = components.LargeLyricState{}
+
+			// Input shield during lyric sheet slide/open
+			ui.Show(func() bool {
+				return app.lyricMoving.Get() || app.ShowFullScreenLyric.Get()
+			}, func() {
+				ui.Box().Key("lyric_input_shield").
+					Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Width(style.Fill), style.Height(style.Fill)).
+					Focusable().AutoFocus().OnClick(func() {})
+			})
+
+			// Stationary sheet node animated smoothly by pose Y
+			sheet := ui.Box().Key("lyric_layer").Style(
+				style.Position(style.Absolute), style.Top(0), style.Left(0), style.Width(style.Fill), style.Height(style.Fill),
+				style.Background(th.Background), style.Overflow(style.Clip),
+				style.Y(func() float32 {
+					if app.ShowFullScreenLyric.Get() {
+						return 0
 					}
+					return sizeReader.Get().Height
+				}),
+				ui.Animate(&ui.Transition{Animation: anim.Immersive, Pose: true}),
+				style.Dynamic(func() style.Attr {
+					if app.lyricMoving.Get() {
+						return style.Shadow(style.BoxShadow{X: 0, Y: -6, Blur: 24, Color: style.RGBA(0, 0, 0, 0.24)})
+					}
+					return style.Radius(radiusMemo.Get())
+				}),
+			)
+			sheet.Children(func() {
+				ui.Show(func() bool {
+					return app.lyricMoving.Get() || app.ShowFullScreenLyric.Get()
+				}, func() {
+					lyricTheme := th.ForLyrics()
+					sigs := app.signals()
+					ui.Box().Label("歌词整页").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+						components.RenderLyricBackdrop(th, app.Player.CurrentSong, app.Images.GetBackdrop, &app.lyricBackdrop, sigs)
+						ui.Column().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+							app.renderHeader(th, true)
+							ui.Box().Key("screen_lyrics").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+								ui.Show(app.largeLyric, func() {
+									components.RenderLargeLyric(th, app.Player, app.ActiveLyric, &app.BarState, &app.largeLyricState, sigs)
+								}, func() {
+									components.RenderFullScreenLyric(th, app.Player, app.ActiveLyric, app.Images.Get, 0, &app.BarState, sigs)
+								})
+							})
+							app.renderPlayerBar(th, true)
+						})
+
+						button := ui.ButtonBase().Key("lyric_size_toggle").
+							Label(func() string {
+								if app.largeLyric.Get() {
+									return "标准歌词"
+								}
+								return "大字歌词"
+							}).
+							Tooltip(func() string {
+								if app.largeLyric.Get() {
+									return "标准歌词"
+								}
+								return "大字歌词"
+							}).
+							Style(
+								style.Position(style.Absolute), style.Top(20), style.Right(24),
+								style.Height(32), style.Padding(0, 12), style.Radius(16),
+								style.Background(lyricTheme.CardBg),
+								style.Hover(style.Background(lyricTheme.HoverBg)),
+								style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer),
+							)
+						button.Children(func() {
+							ui.Row().Style(style.Align(style.End), style.Gap(3)).Children(func() {
+								ui.Text("大").Style(style.FontSize(19), style.TextColor(func() style.Color {
+									if app.largeLyric.Get() {
+										return lyricTheme.TextMain
+									}
+									return lyricTheme.TextMuted
+								}))
+								ui.Text("小").Style(style.FontSize(13), style.TextColor(func() style.Color {
+									if app.largeLyric.Get() {
+										return lyricTheme.TextMuted
+									}
+									return lyricTheme.TextMain
+								}))
+							})
+						})
+						button.OnClick(func() {
+							next := !app.largeLyric.Peek()
+							if next {
+								app.largeLyricState = components.LargeLyricState{}
+							}
+							app.largeLyric.Set(next)
+						})
+					})
+				})
+			})
+
+			ui.Show(func() bool { return !app.largeLyric.Get() }, func() {
+				app.renderTravellingArtwork(th, false)
+			})
+		})
+	})
+}
+
+func (app *App) renderLibrary(th *theme.Theme) {
+	ui.Row().Key("main_shell").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+		components.RenderSidebar(
+			th,
+			app.SelectedNav,
+			app.SelectedPlaylistID,
+			app.Store,
+			app.PluginMgr,
+			func() int {
+				if app.DownloadMgr == nil {
+					return 0
 				}
-			})
-		}
-		if !app.largeLyric {
-			app.renderTravellingArtwork(c, false)
-		}
-	})
-	// Apply this after child views restore their themes: SetTheme also
-	// resets the native root's background. Clip overlays as well as content.
-	c.Root().Background(ui.Transparent).Radius(radius).Clip()
-}
-
-func (app *App) renderLibrary(c *ui.Context) {
-	th := app.Theme
-	ui.Row(c).Key("main_shell").Grow(1).MinHeight(0).FillWidth().Children(func() {
-		activeDl := 0
-		if app.DownloadMgr != nil {
-			activeDl = app.DownloadMgr.ActiveCount()
-		}
-		components.RenderSidebar(c, th, &app.SelectedNav, &app.SelectedPlaylistID, app.Store, app.PluginMgr, activeDl, func() {
-			if app.Store != nil {
-				app.Store.RunAsync(func() error { _, err := app.Store.CreatePlaylist("新建歌单", ""); return err }, app.requestRedraw)
-			}
-		})
-		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
-			app.renderHeader(c, false)
-			page := app.notePage()
-			ui.Box(c).Key("screen_main").Grow(1).MinHeight(0).FillWidth().Background(components.ContentSurface(th)).Clip().Children(func() {
-				ui.Box(c).Key("page:" + page).Fill().Transition(anim.Page(app.pageDir)).Children(func() { app.renderActiveView(c) })
+				return app.DownloadMgr.ActiveCount()
+			},
+			app.dataVer,
+			func() {
+				if app.Store != nil {
+					app.Store.RunAsync(func() error { _, err := app.Store.CreatePlaylist("新建歌单", ""); return err }, app.requestRedraw)
+				}
+			},
+		)
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
+			ui.Box().Key("content_stack").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+				ui.Box().Key("screen_main").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(components.ContentSurface(th)), style.Overflow(style.Clip)).Children(func() {
+					ui.DynamicOn(app.pageKeyReactive, func(page string) {
+						dir := app.computePageDir(page)
+						ui.Box().Key("page:"+page).Style(style.Width(style.Fill), style.Height(style.Fill), anim.Page(dir)).Children(func() {
+							app.renderActiveView(th, page)
+						})
+					})
+				})
+				ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Width(style.Fill), style.Height(components.HeaderHeight)).Children(func() {
+					app.renderHeader(th, false)
+				})
 			})
 		})
 	})
 }
 
-func (app *App) renderPlayerBar(c *ui.Context, immersive bool) {
-	// Input handlers run between frames; the active bar must keep its state.
-	// Only the noninteractive underlay can use a disposable snapshot.
+func (app *App) renderPlayerBar(th *theme.Theme, immersive bool) {
 	state := &app.BarState
-	if immersive != app.ShowFullScreenLyric {
-		underlay := app.BarState
-		underlay.Queue = components.QueueDrawerState{}
-		state = &underlay
-	}
-	state.ShowLyrics = immersive
-	state.ArtworkHidden = true
-	th := app.Theme
 	if immersive {
-		th = th.ForLyrics()
+		immState := app.BarState
+		immState.ShowLyrics = true
+		immState.ArtworkHidden = true
+		immState.ActiveBar = func() bool { return app.ShowFullScreenLyric.Get() }
+		state = &immState
+	} else {
+		state.ShowLyrics = false
+		state.ArtworkHidden = true
+		state.ActiveBar = func() bool { return !app.ShowFullScreenLyric.Get() }
 	}
-	components.RenderPlayerBar(c, th, app.Player, state, app.Images.Get, app.ConfigMgr, app.Store, app.requestRedraw, func() { app.ShowFullScreenLyric = !app.ShowFullScreenLyric }, app.toggleDesktopLyric)
+	barTheme := th
+	if immersive {
+		barTheme = th.ForLyrics()
+	}
+	components.RenderPlayerBar(
+		barTheme,
+		app.Player,
+		state,
+		app.signals(),
+		app.Images.Get,
+		app.ConfigMgr,
+		app.Store,
+		app.requestRedraw,
+		func() { app.ShowFullScreenLyric.Set(!app.ShowFullScreenLyric.Peek()) },
+		app.toggleDesktopLyric,
+	)
 }
 
 func (app *App) toggleDesktopLyric() {
@@ -619,10 +802,10 @@ func (app *App) toggleDesktopLyric() {
 
 // backAction uses the same parent destinations as the page's own back button.
 func (app *App) backAction() func() {
-	if app.ShowFullScreenLyric {
-		return func() { app.ShowFullScreenLyric = false }
+	if app.ShowFullScreenLyric.Peek() {
+		return func() { app.ShowFullScreenLyric.Set(false) }
 	}
-	switch app.SelectedNav {
+	switch app.SelectedNav.Peek() {
 	case "recommend", "":
 		return nil
 	case "search":
@@ -639,37 +822,61 @@ func (app *App) backAction() func() {
 			return func() { app.AccountState.BackToSheets(app.requestRedraw) }
 		}
 	}
-	return func() { app.SelectedNav = "recommend"; app.requestRedraw() }
+	return func() { app.SelectedNav.Set("recommend") }
 }
 
-func (app *App) renderHeader(c *ui.Context, immersive bool) {
-	state := app.HeaderState
-	state.SearchHistory = app.ConfigMgr.SearchHistorySnapshot()
-	state.ClearSearchHistory = app.ConfigMgr.ClearSearchHistory
-	state.Immersive = immersive
-	state.SettingsActive = app.SelectedNav == "settings"
-	onBack := app.backAction()
-	state.CanGoBack = onBack != nil
-	th := app.Theme
+func (app *App) canGoBackReactive() bool {
+	if app.ShowFullScreenLyric.Get() {
+		return true
+	}
+	switch app.SelectedNav.Get() {
+	case "recommend", "":
+		return false
+	case "search":
+		_ = app.dataVer.Get()
+		return true
+	case "personalized":
+		_ = app.PersonalizedState.CanGoBackReactive()
+		return true
+	}
+	return true
+}
+
+func (app *App) renderHeader(th *theme.Theme, immersive bool) {
+	headerState := &components.HeaderState{
+		Immersive:          immersive,
+		SearchQuery:        app.HeaderState.SearchQuery,
+		SearchHistory:      app.ConfigMgr.SearchHistorySnapshot,
+		ClearSearchHistory: app.ConfigMgr.ClearSearchHistory,
+		OnClearHistory:     app.requestRedraw,
+		CanGoBack:          app.canGoBackReactive,
+		SettingsActive:     func() bool { return app.SelectedNav.Get() == "settings" },
+		Maximized:          app.maximizedSig,
+		DataVer:            app.dataVer,
+	}
+	hdrTheme := th
 	if immersive {
-		th = th.ForLyrics()
+		hdrTheme = th.ForLyrics()
 	}
 
-	app.AccountState.MaybeRefresh(app.PluginMgr, app.ConfigMgr, app.requestRedraw)
-	var accountChip *components.AccountChip
-	if data := app.AccountState.Chip(); data != nil {
-		accountChip = &components.AccountChip{
-			Platform: data.Platform,
-			Nickname: data.Nickname,
-			Avatar:   data.Avatar,
-			Logo:     data.Logo,
-			VipLabel: data.VipLabel,
+	accountChipFn := func() *components.AccountChip {
+		if data := app.AccountState.Chip(); data != nil {
+			return &components.AccountChip{
+				Platform: data.Platform,
+				Nickname: data.Nickname,
+				Avatar:   data.Avatar,
+				Logo:     data.Logo,
+				VipLabel: data.VipLabel,
+			}
 		}
+		return nil
 	}
 
-	components.RenderHeader(c, th, &state,
-		accountChip,
-		&app.ShowAccountMenu,
+	components.RenderHeader(
+		hdrTheme,
+		headerState,
+		accountChipFn,
+		app.ShowAccountMenu,
 		func() bool {
 			mode := app.ConfigMgr.LibraryModeValue()
 			return mode == "account" || (mode == "" && app.AccountState.LoggedIn())
@@ -685,12 +892,17 @@ func (app *App) renderHeader(c *ui.Context, immersive bool) {
 		},
 		func() {
 			if data := app.AccountState.Chip(); data != nil {
-				app.ShowAccountMenu = false
+				app.ShowAccountMenu.Set(false)
 				go views.LogoutAccount(app.PluginState, app.PluginMgr, app.ConfigMgr, data.Platform, app.requestRedraw)
 			}
 		},
 		app.submitSearch,
-		onBack, nil,
+		func() {
+			if fn := app.backAction(); fn != nil {
+				fn()
+			}
+		},
+		nil,
 		func() {
 			if app.OnMin != nil {
 				app.OnMin()
@@ -706,20 +918,15 @@ func (app *App) renderHeader(c *ui.Context, immersive bool) {
 				app.OnClose()
 			}
 		},
-		func() { app.SelectedNav = "settings" },
+		func() { app.SelectedNav.Set("settings") },
 	)
-	if immersive == app.ShowFullScreenLyric {
-		app.HeaderState = state
-	}
 }
 
-// pageKey names the page the content shows. A playlist is named by the
-// playlist that shows, so that switching from one to another animates
-// too.
-func (app *App) pageKey() string {
-	switch app.SelectedNav {
+func (app *App) pageKeyReactive() string {
+	nav := app.SelectedNav.Get()
+	switch nav {
 	case "playlist":
-		return "playlist:" + app.SelectedPlaylistID
+		return "playlist:" + app.SelectedPlaylistID.Get()
 	case "history":
 		return "history"
 	case "download":
@@ -727,13 +934,10 @@ func (app *App) pageKey() string {
 	case "":
 		return "recommend"
 	}
-	return app.SelectedNav
+	return nav
 }
 
-// notePage notes the page that shows, and which way the interface goes
-// from the one that showed before, and returns the page's key.
-func (app *App) notePage() string {
-	key := app.pageKey()
+func (app *App) computePageDir(key string) int {
 	if key != app.lastPageKey {
 		app.pageDir = 0
 		if app.lastPageKey != "" {
@@ -746,11 +950,9 @@ func (app *App) notePage() string {
 		}
 		app.lastPageKey = key
 	}
-	return app.lastPageKey
+	return app.pageDir
 }
 
-// navRank orders the pages as the sidebar does. A page switched to from
-// one above it comes in from below, and the other way around.
 func navRank(key string) int {
 	if i := strings.IndexByte(key, ':'); i >= 0 {
 		key = key[:i]
@@ -776,12 +978,17 @@ func navRank(key string) int {
 	return 2
 }
 
-func (app *App) renderActiveView(c *ui.Context) {
-	// The discovery page shows another tab when the user comes from another
-	// place of the interface.
-	if app.lastNav != app.SelectedNav {
-		app.lastNav = app.SelectedNav
-		switch app.SelectedNav {
+func (app *App) renderActiveView(th *theme.Theme, page string) {
+	nav := page
+	playlistID := "favorites"
+	if strings.HasPrefix(page, "playlist:") {
+		nav = "playlist"
+		playlistID = strings.TrimPrefix(page, "playlist:")
+	}
+
+	if app.lastNav != nav {
+		app.lastNav = nav
+		switch nav {
 		case "recommend":
 			app.RecommendState.SelectCategory(0, app.PluginMgr, app.requestRedraw)
 		case "personalized":
@@ -789,40 +996,40 @@ func (app *App) renderActiveView(c *ui.Context) {
 		}
 	}
 
-	switch app.SelectedNav {
+	sigs := app.signals()
+	navigate := func(target string) {
+		app.SelectedNav.Set(target)
+	}
+
+	switch nav {
 	case "personalized":
-		app.PersonalizedState.Data.Ensure(app.PluginMgr, app.Store, app.requestRedraw)
-		views.RenderPersonalized(c, app.Theme, app.PersonalizedState, app.Player, app.PluginMgr, app.Store, app.DownloadMgr, app.Images.Get, app.requestRedraw, func(nav string) {
-			app.SelectedNav = nav
-			app.requestRedraw()
-		})
+		views.RenderPersonalized(th, app.PersonalizedState, app.Player, app.PluginMgr, app.Store, app.DownloadMgr, sigs, app.Images.Get, app.Images.GetBackdrop, app.requestRedraw, navigate)
 	case "recommend":
-		app.RecommendState.Load(app.PluginMgr, app.requestRedraw)
-		views.RenderRecommend(c, app.Theme, app.RecommendState, app.Player, app.PluginMgr, app.Store, app.DownloadMgr, app.Images.Get, app.Images.GetBackdrop, app.requestRedraw, app.submitSearch, func(nav string) { app.SelectedNav = nav; app.requestRedraw() })
+		views.RenderRecommend(th, app.RecommendState, app.Player, app.PluginMgr, app.Store, app.DownloadMgr, sigs, app.Images.Get, app.Images.GetBackdrop, app.requestRedraw, app.submitSearch, navigate)
 	case "playlist":
-		// 账号模式：登录了账号数据插件且用户选了账号模式（未选择时跟随
-		// 登录状态）时，「我的音乐」显示云端歌单；本地模式与从前完全一样。
-		mode := app.ConfigMgr.LibraryModeValue()
-		if (mode == "account" || mode == "") && app.AccountState.LoggedIn() {
-			views.RenderAccountLibrary(c, app.Theme, app.AccountState, app.Player, app.PluginMgr, app.ConfigMgr, app.Store, app.DownloadMgr, app.Images.Get, app.requestRedraw)
-			return
-		}
-		app.PlaylistState.SelectedPlaylistID = app.SelectedPlaylistID
-		views.RenderPlaylist(c, app.Theme, app.PlaylistState, app.Player, app.Store, app.DownloadMgr, app.Images.Get, app.requestRedraw)
+		ui.DynamicOn(func() bool {
+			_ = app.dataVer.Get()
+			mode := app.ConfigMgr.LibraryModeValue()
+			return (mode == "account" || mode == "") && app.AccountState.LoggedIn()
+		}, func(useAccount bool) {
+			if useAccount {
+				views.RenderAccountLibrary(th, app.AccountState, app.Player, app.PluginMgr, app.ConfigMgr, app.Store, app.DownloadMgr, sigs, app.Images.Get, app.requestRedraw)
+				return
+			}
+			views.RenderPlaylist(th, app.PlaylistState, playlistID, app.Player, app.Store, app.DownloadMgr, sigs, app.Images.Get, app.requestRedraw)
+		})
 	case "history":
-		// Show recently played
-		app.PlaylistState.SelectedPlaylistID = "history"
-		views.RenderPlaylist(c, app.Theme, app.PlaylistState, app.Player, app.Store, app.DownloadMgr, app.Images.Get, app.requestRedraw)
+		views.RenderPlaylist(th, app.PlaylistState, "history", app.Player, app.Store, app.DownloadMgr, sigs, app.Images.Get, app.requestRedraw)
 	case "download":
-		views.RenderDownload(c, app.Theme, app.DownloadState, app.DownloadMgr, app.Player, app.Images.Get, app.requestRedraw)
+		views.RenderDownload(th, app.DownloadState, app.DownloadMgr, app.Player, sigs, app.Images.Get, app.requestRedraw)
 	case "search":
-		views.RenderSearch(c, app.Theme, app.SearchState, app.PluginMgr, app.Player, app.Store, app.DownloadMgr, app.Images.Get, app.requestRedraw)
+		views.RenderSearch(th, app.SearchState, app.PluginMgr, app.Player, app.Store, app.DownloadMgr, sigs, app.Images.Get, app.requestRedraw)
 	case "plugins":
-		views.RenderPluginManager(c, app.Theme, app.PluginState, app.PluginMgr, app.ConfigMgr, app.Images.Get, app.requestRedraw)
+		views.RenderPluginManager(th, app.PluginState, app.PluginMgr, app.ConfigMgr, sigs, app.Images.Get, app.requestRedraw)
 	case "settings":
-		views.RenderSettings(c, app.Theme, app.SettingsState, app.Player, app.ConfigMgr, app.Store, app.ApplyTheme, app.HotkeyStatus, app.ToggleGlobalShortcuts)
+		views.RenderSettings(th, app.SettingsState, app.Player, app.ConfigMgr, app.Store, sigs, app.ApplyTheme, app.HotkeyStatus, app.ToggleGlobalShortcuts, app.requestRedraw)
 	default:
-		views.RenderRecommend(c, app.Theme, app.RecommendState, app.Player, app.PluginMgr, app.Store, app.DownloadMgr, app.Images.Get, app.Images.GetBackdrop, app.requestRedraw, nil, func(nav string) { app.SelectedNav = nav; app.requestRedraw() })
+		views.RenderRecommend(th, app.RecommendState, app.Player, app.PluginMgr, app.Store, app.DownloadMgr, sigs, app.Images.Get, app.Images.GetBackdrop, app.requestRedraw, nil, navigate)
 	}
 }
 

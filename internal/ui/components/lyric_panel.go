@@ -4,12 +4,11 @@ import (
 	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"musicgo/internal/lyric"
 	"musicgo/internal/player"
 	"musicgo/internal/plugin"
-	"musicgo/internal/ui/anim"
-	"musicgo/internal/ui/icons"
 	"musicgo/internal/ui/theme"
 )
 
@@ -32,78 +31,220 @@ type LargeLyricState struct {
 	fontSize     float32
 }
 
+// startLyricPacer drives a local lyricTick signal on word/line boundaries while playing.
+func startLyricPacer(
+	eng *player.Engine,
+	playback *PlayerBarState,
+	getParsed func() *lyric.ParsedLyric,
+	sigs PlaybackSignals,
+	lineEntrance bool,
+) *ui.Signal[uint64] {
+	c := ui.Current()
+	tick := ui.NewSignal[uint64](0)
+
+	ui.Watch(func() uint64 {
+		var v uint64
+		if sigs.PlayStateVer != nil {
+			v += sigs.PlayStateVer.Get()
+		}
+		if sigs.LyricVer != nil {
+			v += sigs.LyricVer.Get() * 7
+		}
+		if sigs.PlaybackVer != nil {
+			v += sigs.PlaybackVer.Get() * 13
+		}
+		if playback != nil && playback.SeekPending != nil {
+			if playback.SeekPending.Get() {
+				v += 1000
+			}
+		}
+		return v + tick.Get()*31
+	}, func(_, _ uint64) {
+		parsed := getParsed()
+		if parsed == nil || len(parsed.Lines) == 0 || eng.State() != player.StatePlaying {
+			return
+		}
+		if playback != nil && playback.SeekPending != nil && playback.SeekPending.Peek() {
+			return
+		}
+		pos := eng.Position()
+		index := parsed.FindCurrentIndex(pos)
+		if index < 0 || index >= len(parsed.Lines) {
+			return
+		}
+		line := parsed.Lines[index]
+		next := math.Inf(1)
+		consider := func(at float64) {
+			if at > pos {
+				next = min(next, at-pos)
+			}
+		}
+		consider(float64(line.TimeMs) / 1000)
+		if index+1 < len(parsed.Lines) {
+			consider(float64(parsed.Lines[index+1].TimeMs) / 1000)
+		}
+		if lineEntrance && !c.Preferences().ReduceMotion && pos*1000 >= float64(line.TimeMs) && pos < float64(line.TimeMs)/1000+0.42 {
+			next = min(next, 1.0/60)
+		}
+		for _, word := range line.Words {
+			start := float64(word.TimeMs) / 1000
+			consider(start)
+			if pos >= start && pos < start+float64(word.DurationMs)/1000 {
+				next = min(next, 1.0/60)
+			}
+		}
+		if !math.IsInf(next, 1) {
+			delay := max(time.Millisecond, time.Duration(next/max(eng.Speed(), 0.5)*float64(time.Second)))
+			cancel := c.After(delay, func() {
+				tick.Set(tick.Peek() + 1)
+			})
+			ui.OnCleanup(cancel)
+		}
+	})
+
+	return tick
+}
+
 // RenderLargeLyric uses the same audio cursor for the sentence, its entrance,
 // and source-provided word timing. Pausing freezes all three.
-func RenderLargeLyric(c *ui.Context, th *theme.Theme, eng *player.Engine, parsed *lyric.ParsedLyric, playback *PlayerBarState, state *LargeLyricState) {
+func RenderLargeLyric(
+	th *theme.Theme,
+	eng *player.Engine,
+	getParsed func() *lyric.ParsedLyric,
+	playback *PlayerBarState,
+	state *LargeLyricState,
+	sigs PlaybackSignals,
+) {
+	c := ui.Current()
 	th = th.ForLyrics()
-	pos := eng.Position()
-	if playback != nil {
-		pos = playback.Position(eng)
-	}
-	index := -1
-	line := lyric.Line{Text: "纯音乐，请欣赏"}
-	if parsed != nil && len(parsed.Lines) > 0 {
-		index = parsed.FindCurrentIndex(pos)
-		line = parsed.Lines[index]
-	}
-	if state.parsed != parsed || state.index != index {
-		state.parsed, state.index, state.skipEntrance = parsed, index, false
-	}
-	if playback != nil {
-		if playback.SeekPending || playback.SeekRevision != state.revision {
-			state.skipEntrance = true
+	sizeReader := c.Size()
+	lyricTick := startLyricPacer(eng, playback, getParsed, sigs, true)
+
+	fitFontSize := func(text, font string, w, h float32) float32 {
+		if state.text == text && state.font == font && state.size == [2]float32{w, h} && state.fontSize > 0 {
+			return state.fontSize
 		}
-		state.revision = playback.SeekRevision
-	}
-	w, h := c.Size()
-	font := c.Theme().Font
-	width := w * 0.84
-	if state.text != line.Text || state.font != font || state.size != [2]float32{w, h} || state.fontSize == 0 {
+		width := w * 0.84
 		size := max(float32(14), min(w*0.105, (h-168)*0.26, float32(150)))
-		unwrapped, _ := c.MeasureText(0, ui.Span{Text: line.Text, Font: font, Size: size, Weight: 700})
+		unwrapped := ui.ShapeText(text, s.Of(s.Font(font), s.FontSize(size), s.FontWeight(700)), 0).Width
 		if unwrapped > width && width/unwrapped >= 0.55 {
 			size *= width / unwrapped * 0.97
 		}
 		low, high := float32(14), size
 		for range 7 {
 			mid := (low + high) / 2
-			_, height := c.MeasureText(width, ui.Span{Text: line.Text, Font: font, Size: mid, Weight: 700})
+			height := ui.ShapeText(text, s.Of(s.Font(font), s.FontSize(mid), s.FontWeight(700)), width).Height
 			if height <= (h-168)*0.48 {
 				low = mid
 			} else {
 				high = mid
 			}
 		}
-		state.text, state.font, state.size, state.fontSize = line.Text, font, [2]float32{w, h}, low
+		state.text, state.font, state.size, state.fontSize = text, font, [2]float32{w, h}, low
+		return low
 	}
-	progress := float32(1)
-	if index >= 0 && len(line.Words) == 0 && !state.skipEntrance && !c.Preferences().ReduceMotion {
-		elapsed := max(float64(0), pos-float64(line.TimeMs)/1000)
-		progress = float32(1 - math.Pow(1-min(elapsed/0.42, 1), 3))
+
+	currentPos := func() float64 {
+		_ = lyricTick.Get()
+		if sigs.PlaybackVer != nil {
+			_ = sigs.PlaybackVer.Get()
+		}
+		if playback != nil {
+			return playback.Position(eng)
+		}
+		return eng.Position()
 	}
-	beforeStart := index >= 0 && pos*1000 < float64(line.TimeMs)
-	if beforeStart {
-		progress = 1
+
+	lineInfo := func() (*lyric.ParsedLyric, int, lyric.Line, float64) {
+		if sigs.LyricVer != nil {
+			_ = sigs.LyricVer.Get()
+		}
+		parsed := getParsed()
+		pos := currentPos()
+		index := -1
+		line := lyric.Line{Text: "纯音乐，请欣赏"}
+		if parsed != nil && len(parsed.Lines) > 0 {
+			index = parsed.FindCurrentIndex(pos)
+			line = parsed.Lines[index]
+		}
+		if state.parsed != parsed || state.index != index {
+			state.parsed, state.index, state.skipEntrance = parsed, index, false
+		}
+		if playback != nil && playback.SeekRevision != nil {
+			rev := playback.SeekRevision.Get()
+			if playback.SeekPending.Get() || rev != state.revision {
+				state.skipEntrance = true
+			}
+			state.revision = rev
+		}
+		return parsed, index, line, pos
 	}
-	requestLyricFrame(c, eng, playback, parsed, index, pos, len(line.Words) == 0 && !state.skipEntrance)
-	ui.Box(c).Label("大字歌词内容").Fill().Clip().Children(func() {
-		ui.Column(c).Absolute().Fill().Center().Gap(18).Children(func() {
-			var text ui.Element
-			if len(line.Words) > 0 {
-				text = ui.RichText(c, timedLyricSpans(line, th, pos)...).Label(line.Text)
-			} else {
-				color := th.TextMain
-				if beforeStart {
-					color = th.TextSub
+
+	ui.Box().Label("大字歌词内容").Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
+		ui.Column().Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(18)).Children(func() {
+			// Rebuild the text element only when the active line index/lyric changes;
+			// animate word highlights and entrance smoothly inside bindings.
+			type lineKey struct {
+				parsed *lyric.ParsedLyric
+				index  int
+			}
+			ui.DynamicOn(func() lineKey {
+				parsed, idx, _, _ := lineInfo()
+				return lineKey{parsed: parsed, index: idx}
+			}, func(k lineKey) {
+				line := lyric.Line{Text: "纯音乐，请欣赏"}
+				if k.parsed != nil && k.index >= 0 && k.index < len(k.parsed.Lines) {
+					line = k.parsed.Lines[k.index]
 				}
-				text = ui.Text(c, line.Text).TextColor(color)
-			}
-			text.Width(width).TextAlign(ui.Center).Font(font).FontSize(state.fontSize).Bold().MaxLines(4).
-				Opacity(0.7+0.3*progress).Translate(0, 5*(1-progress))
-			if line.Translation != "" {
-				ui.Text(c, line.Translation).Width(width).TextAlign(ui.Center).
-					FontSize(max(float32(16), min(state.fontSize*0.28, 25))).TextColor(th.TextSub).MaxLines(2)
-			}
+				progressFn := func() float32 {
+					pos := currentPos()
+					if k.index >= 0 && pos*1000 < float64(line.TimeMs) {
+						return 1
+					}
+					if k.index >= 0 && len(line.Words) == 0 && !state.skipEntrance && !c.Preferences().ReduceMotion {
+						elapsed := max(float64(0), pos-float64(line.TimeMs)/1000)
+						return float32(1 - math.Pow(1-min(elapsed/0.42, 1), 3))
+					}
+					return 1
+				}
+				font := c.Theme().Font
+				sharedStyle := s.Of(
+					s.TextAlign(s.Center), s.Font(font), s.FontWeight(s.Bold), s.MaxLines(4),
+					s.Dynamic(func() s.Attr {
+						sz := sizeReader.Get()
+						fs := fitFontSize(line.Text, font, sz.Width, sz.Height)
+						return s.Of(s.Width(sz.Width*0.84), s.FontSize(fs))
+					}),
+					ui.LiveOpacity(func() float32 { return 0.7 + 0.3*progressFn() }),
+					ui.LivePose(func() s.Transform { return s.Transform{Y: 5 * (1 - progressFn())} }),
+				)
+				if len(line.Words) > 0 {
+					ui.Spans(func() []ui.Span {
+						return timedLyricSpans(line, th, currentPos())
+					}).Label(line.Text).Style(sharedStyle)
+				} else {
+					ui.Text(line.Text).Style(
+						sharedStyle,
+						s.TextColor(func() s.Color {
+							pos := currentPos()
+							if k.index >= 0 && pos*1000 < float64(line.TimeMs) {
+								return th.TextSub
+							}
+							return th.TextMain
+						}),
+					)
+				}
+				if line.Translation != "" {
+					ui.Text(line.Translation).Style(
+						s.TextAlign(s.Center), s.TextColor(th.TextSub), s.MaxLines(2),
+						s.Dynamic(func() s.Attr {
+							sz := sizeReader.Get()
+							fs := fitFontSize(line.Text, font, sz.Width, sz.Height)
+							return s.Of(s.Width(sz.Width*0.84), s.FontSize(max(float32(16), min(fs*0.28, 25))))
+						}),
+					)
+				}
+			})
 		})
 	})
 }
@@ -114,125 +255,154 @@ func timedLyricSpans(line lyric.Line, th *theme.Theme, pos float64) []ui.Span {
 	spans := make([]ui.Span, 0, len(line.Words))
 	for _, word := range line.Words {
 		progress := word.Progress(pos)
-		spans = append(spans, ui.Span{Text: word.Text, Color: th.TextSub.Mix(th.PrimaryText(), progress)})
+		spans = append(spans, ui.Span{Text: word.Text, Style: s.TextColor(th.TextSub.Mix(th.PrimaryText(), progress))})
 	}
 	return spans
-}
-
-// Only refresh while a real word or a short line entrance is advancing. Timers
-// are paced by playback speed; a paused/seeking cursor schedules no animation.
-func requestLyricFrame(c *ui.Context, eng *player.Engine, playback *PlayerBarState, parsed *lyric.ParsedLyric, index int, pos float64, lineEntrance bool) {
-	if index < 0 || parsed == nil || eng.State() != player.StatePlaying || playback != nil && playback.SeekPending {
-		return
-	}
-	line := parsed.Lines[index]
-	next := math.Inf(1)
-	consider := func(at float64) {
-		if at > pos {
-			next = min(next, at-pos)
-		}
-	}
-	consider(float64(line.TimeMs) / 1000)
-	if index+1 < len(parsed.Lines) {
-		consider(float64(parsed.Lines[index+1].TimeMs) / 1000)
-	}
-	if lineEntrance && !c.Preferences().ReduceMotion && pos*1000 >= float64(line.TimeMs) && pos < float64(line.TimeMs)/1000+0.42 {
-		next = min(next, 1.0/60)
-	}
-	for _, word := range line.Words {
-		start := float64(word.TimeMs) / 1000
-		consider(start)
-		if pos >= start && pos < start+float64(word.DurationMs)/1000 {
-			next = min(next, 1.0/60)
-		}
-	}
-	if !math.IsInf(next, 1) {
-		c.After(max(time.Millisecond, time.Duration(next/max(eng.Speed(), 0.5)*float64(time.Second))))
-	}
 }
 
 // RenderLyricBackdrop stretches the small, preblurred bitmap prepared by the
 // image cache's worker. Moving the page requires no full-window blur pass.
 // The owning lyric sheet clips the overscan to its rounded boundary.
-func RenderLyricBackdrop(c *ui.Context, th *theme.Theme, song *plugin.MusicItem, getImage func(string) *ui.Bitmap, states ...*LyricBackdropState) {
-	w, h := c.Size()
-	var bitmap *ui.Bitmap
-	if song != nil && song.Artwork != "" && getImage != nil {
-		bitmap = getImage(song.Artwork)
+func RenderLyricBackdrop(
+	th *theme.Theme,
+	getSong func() *plugin.MusicItem,
+	getImage func(string) *ui.Bitmap,
+	state *LyricBackdropState,
+	sigs PlaybackSignals,
+) {
+	c := ui.Current()
+	sizeReader := c.Size()
+	if state == nil {
+		state = &LyricBackdropState{}
 	}
-	var state *LyricBackdropState
-	if len(states) > 0 {
-		state = states[0]
+	box := ui.Box().Label("歌词背景").Style(
+		s.Position(s.Absolute), s.Top(0), s.Left(0),
+		s.Dynamic(func() s.Attr {
+			sz := sizeReader.Get()
+			return s.Of(s.Width(sz.Width), s.Height(sz.Height))
+		}),
+	).Cache().Draw(func(p *ui.Painter, r ui.Rect) { state.draw(p, r) })
+
+	ui.Effect(func() {
+		if sigs.SongVer != nil {
+			_ = sigs.SongVer.Get()
+		}
+		var song *plugin.MusicItem
+		if getSong != nil {
+			song = getSong()
+		}
 		key := ""
-		if song != nil {
+		var bitmap *ui.Bitmap
+		if song != nil && song.Artwork != "" {
 			key = song.Artwork
+			if getImage != nil {
+				bitmap = getImage(song.Artwork)
+			}
 		}
 		state.update(c.Now(), key, bitmap, c.Preferences().ReduceMotion)
-	}
-	if state == nil {
-		state = &LyricBackdropState{current: bitmap}
-	}
-	ui.Box(c).Label("歌词背景").Absolute().Top(0).Left(0).Width(w).Height(h).
-		Cache().Draw(func(p *ui.Painter, r ui.Rect) { state.draw(p, r) })
+		box.Repaint()
+	})
 }
 
 // RenderFullScreenLyric is the content between the immersive header
 // and the shared player bar: cover and metadata left, full-height lyrics right.
-func RenderFullScreenLyric(c *ui.Context, th *theme.Theme, eng *player.Engine, parsed *lyric.ParsedLyric, getImage func(string) *ui.Bitmap, coverOffset float32, showCover bool, playback *PlayerBarState) {
+func RenderFullScreenLyric(
+	th *theme.Theme,
+	eng *player.Engine,
+	getParsed func() *lyric.ParsedLyric,
+	getImage func(string) *ui.Bitmap,
+	coverOffset float32,
+	playback *PlayerBarState,
+	sigs PlaybackSignals,
+) {
+	c := ui.Current()
 	th = th.ForLyrics()
-	song := eng.CurrentSong()
-	pos := eng.Position()
-	if playback != nil {
-		pos = playback.Position(eng)
-	}
-	if parsed != nil {
-		requestLyricFrame(c, eng, playback, parsed, parsed.FindCurrentIndex(pos), pos, false)
-	}
-	w, h := c.Size()
-	coverSize := LyricCoverBounds(w, h).W
-	title, artist, album := "暂无播放歌曲", "未知歌手", ""
-	if song != nil {
-		if song.Title != "" {
-			title = song.Title
-		}
-		if song.Artist != "" {
-			artist = song.Artist
-		}
-		album = song.Album
-	}
-	root := ui.Row(c).Fill().Padding(12, w*0.06, 20, w*0.06).Gap(w * 0.04)
+	sizeReader := c.Size()
+	lyricTick := startLyricPacer(eng, playback, getParsed, sigs, false)
+
+	root := ui.Row().Style(
+		s.Width(s.Fill), s.Height(s.Fill),
+		s.Dynamic(func() s.Attr {
+			w := sizeReader.Get().Width
+			return s.Of(s.Padding(12, w*0.06, 20, w*0.06), s.Gap(w*0.04))
+		}),
+	)
 	root.Children(func() {
-		ui.Column(c).Basis(0).Grow(2).MinWidth(0).FillHeight().Center().Gap(lyricCoverInfoGap).Children(func() {
-			anchor := ui.Box(c.Key("lrc_cover_slot")).Size(coverSize, coverSize).Shrink(0).Translate(0, -coverOffset)
-			if showCover {
-				ui.Overlay(c, func() {
-					ui.Box(c.Key("lrc_cover")).AttachTo(anchor, ui.AnchorCenter, ui.AnchorCenter).
-						Label("歌词封面").Size(coverSize, coverSize).Radius(LyricCoverRadius).
-						AnimatePose(ui.Pose{Scale: LyricCoverScale(eng)}, anim.Lyric).
-						Background(th.CardBg).Shadow(0, 20, 60, 0, ui.RGBA(0, 0, 0, 0.16)).Center().
-						Transition(anim.Artwork(artworkKey(song))).Children(func() {
-						if song != nil && song.Artwork != "" && getImage != nil {
-							if bm := getImage(song.Artwork); bm != nil {
-								ui.Image(c, bm).Fill().Radius(LyricCoverRadius).Fit(ui.Cover)
-								return
-							}
-						}
-						ui.Icon(c, icons.Album).Size(80, 80).TextColor(th.TextSub)
-					})
-				})
-			}
-			ui.Column(c).Label("歌曲信息").Width(coverSize).Height(lyricCoverInfoHeight).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
-				ui.Text(c, title).FillWidth().FontSize(max(float32(24), min(w*0.026, float32(32)))).LineHeight(1.2).Bold().TextAlign(ui.Center).TextColor(th.TextMain).SingleLine().Ellipsis("…").ContentTransition(ui.ContentTransition{})
-				ui.Column(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "歌手："+artist).FillWidth().TextAlign(ui.Center).FontSize(15).LineHeight(1.2).TextColor(th.TextSub).SingleLine().Ellipsis("…")
-					if album != "" {
-						ui.Text(c, "专辑："+album).FillWidth().TextAlign(ui.Center).FontSize(15).LineHeight(1.2).TextColor(th.TextSub).SingleLine().Ellipsis("…")
+		ui.Column().Style(s.Basis(0), s.Grow(2), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(lyricCoverInfoGap)).Children(func() {
+			ui.Box().Key("lrc_cover_slot").Style(
+				s.NoShrink(true),
+				s.Y(-coverOffset),
+				s.Dynamic(func() s.Attr {
+					sz := sizeReader.Get()
+					cs := LyricCoverBounds(sz.Width, sz.Height).W
+					return s.Of(s.Width(cs), s.Height(cs))
+				}),
+			)
+			ui.Column().Label("歌曲信息").Style(
+				s.Height(lyricCoverInfoHeight), s.Align(s.Center), s.Gap(8), s.NoShrink(true),
+				s.Dynamic(func() s.Attr {
+					sz := sizeReader.Get()
+					return s.Width(LyricCoverBounds(sz.Width, sz.Height).W)
+				}),
+			).Children(func() {
+				ui.Text(func() string {
+					if sigs.SongVer != nil {
+						_ = sigs.SongVer.Get()
 					}
+					if song := eng.CurrentSong(); song != nil && song.Title != "" {
+						return song.Title
+					}
+					return "暂无播放歌曲"
+				}).Style(
+					s.Width(s.Fill),
+					s.FontSize(func() float32 {
+						w := sizeReader.Get().Width
+						return max(float32(24), min(w*0.026, float32(32)))
+					}),
+					s.LineHeight(1.2), s.FontWeight(s.Bold), s.TextAlign(s.Center), s.TextColor(th.TextMain), s.SingleLine(true), s.Ellipsis("…"),
+				).ContentTransition(ui.ContentTransition{})
+
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Text(func() string {
+						if sigs.SongVer != nil {
+							_ = sigs.SongVer.Get()
+						}
+						artist := "未知歌手"
+						if song := eng.CurrentSong(); song != nil && song.Artist != "" {
+							artist = song.Artist
+						}
+						return "歌手：" + artist
+					}).Style(s.Width(s.Fill), s.TextAlign(s.Center), s.FontSize(15), s.LineHeight(1.2), s.TextColor(th.TextSub), s.SingleLine(true), s.Ellipsis("…"))
+
+					ui.Show(func() bool {
+						if sigs.SongVer != nil {
+							_ = sigs.SongVer.Get()
+						}
+						song := eng.CurrentSong()
+						return song != nil && song.Album != ""
+					}, func() {
+						ui.Text(func() string {
+							if sigs.SongVer != nil {
+								_ = sigs.SongVer.Get()
+							}
+							if song := eng.CurrentSong(); song != nil {
+								return "专辑：" + song.Album
+							}
+							return ""
+						}).Style(s.Width(s.Fill), s.TextAlign(s.Center), s.FontSize(15), s.LineHeight(1.2), s.TextColor(th.TextSub), s.SingleLine(true), s.Ellipsis("…"))
+					})
 				})
 			})
 		})
-		ui.Column(c).Label("歌词内容").Basis(0).Grow(3).MinWidth(0).FillHeight().Children(func() {
-			renderScrollableLyrics(c, eng, parsed, playback, pos)
+		ui.Column().Label("歌词内容").Style(s.Basis(0), s.Grow(3), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+			ui.DynamicOn(func() *lyric.ParsedLyric {
+				if sigs.LyricVer != nil {
+					_ = sigs.LyricVer.Get()
+				}
+				return getParsed()
+			}, func(parsed *lyric.ParsedLyric) {
+				renderScrollableLyrics(eng, parsed, playback, sigs, lyricTick)
+			})
 		})
 	})
 }

@@ -1,12 +1,13 @@
 package components
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"musicgo/internal/ui/theme"
 )
 
 // DrawSpectrum renders the animated GPU spectrum bars, downsampled to fit cleanly
-func DrawSpectrum(c *ui.Context, th *theme.Theme, bars []float32, width, height float32) {
+func DrawSpectrum(th *theme.Theme, bars []float32, width, height float32) {
 	if len(bars) == 0 {
 		return
 	}
@@ -19,7 +20,7 @@ func DrawSpectrum(c *ui.Context, th *theme.Theme, bars []float32, width, height 
 	barW := float32(2.5)
 	gap := float32(2)
 
-	ui.Row(c).Width(width).Height(height).AlignItems(ui.End).Gap(gap).Children(func() {
+	ui.Row().Style(s.Width(width), s.Height(height), s.Align(s.End), s.Gap(gap)).Children(func() {
 		for i := 0; i < numBars; i++ {
 			idx := i * step
 			val := float32(0.08)
@@ -39,11 +40,8 @@ func DrawSpectrum(c *ui.Context, th *theme.Theme, bars []float32, width, height 
 			if i%2 == 1 {
 				col = th.TextSub
 			}
-			ui.Box(c.Key(i)).
-				Width(barW).
-				Height(barH).
-				Background(col).
-				Radius(1)
+			ui.Box().Key(i).
+				Style(s.Width(barW), s.Height(barH), s.Background(col), s.Radius(1))
 		}
 	})
 }

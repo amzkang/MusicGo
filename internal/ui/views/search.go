@@ -2,11 +2,11 @@ package views
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"musicgo/internal/download"
 	"musicgo/internal/player"
@@ -32,10 +32,8 @@ type SearchViewState struct {
 	detail           *CollectionSnapshot
 	detailSeq        uint64
 	detailCancel     context.CancelFunc
-	List             ui.ListState
-	CollectionList   ui.ListState
-	CollectionFilter string
-	CollectionNotice string
+	CollectionFilter *ui.Signal[string]
+	CollectionNotice *ui.Signal[string]
 }
 
 type SearchSnapshot struct {
@@ -48,10 +46,14 @@ type SearchSnapshot struct {
 	Collection *CollectionSnapshot
 }
 
-func NewSearchViewState() *SearchViewState { return &SearchViewState{} }
+func NewSearchViewState() *SearchViewState {
+	return &SearchViewState{
+		CollectionFilter: ui.NewSignal(""),
+		CollectionNotice: ui.NewSignal(""),
+	}
+}
 
 // Snapshot makes one generation of query, results and source counts visible.
-// The same normalized source name is used for counting and filtering.
 func (s *SearchViewState) Snapshot() SearchSnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -114,7 +116,6 @@ func (s *SearchViewState) PerformSearch(pm *plugin.Manager, query string, tab in
 	s.detailSeq++
 	s.query, s.activeTab = query, tab
 	s.isSearching, s.errMsg, s.results = true, "", nil
-	s.List = ui.ListState{}
 	s.seq++
 	seq := s.seq
 	s.mu.Unlock()
@@ -174,57 +175,109 @@ func searchTypeForTab(tab int) string {
 }
 
 // RenderSearch renders only a snapshot; requests run in the background.
-func RenderSearch(c *ui.Context, th *theme.Theme, state *SearchViewState, pm *plugin.Manager, eng *player.Engine, st *store.Store, dlMgr *download.Manager, getImage func(string) *ui.Bitmap, invalidate func()) {
-	snap := state.Snapshot()
-	if snap.Collection != nil {
-		renderCollection(c, th, state, *snap.Collection, pm, eng, st, dlMgr, getImage, invalidate)
-		return
+func RenderSearch(
+	th *theme.Theme,
+	state *SearchViewState,
+	pm *plugin.Manager,
+	eng *player.Engine,
+	st *store.Store,
+	dlMgr *download.Manager,
+	sigs components.PlaybackSignals,
+	getImage func(string) *ui.Bitmap,
+	invalidate func(),
+) {
+	if state.CollectionFilter == nil {
+		state.CollectionFilter = ui.NewSignal("")
 	}
-	ui.Column(c).Fill().Padding(24, components.PagePadding(c), 32, components.PagePadding(c)).Gap(14).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			components.PageTitle(c, th, "搜索："+snap.Query).Grow(1)
-			ui.Text(c, fmt.Sprintf("找到 %d 条结果", snap.Total)).FontSize(12).TextColor(th.TextMuted)
+	if state.CollectionNotice == nil {
+		state.CollectionNotice = ui.NewSignal("")
+	}
+
+	snapMemo := ui.NewMemoFunc(func() SearchSnapshot {
+		if sigs.DataVer != nil {
+			_ = sigs.DataVer.Get()
+		}
+		return state.Snapshot()
+	}, nil)
+
+	ui.Show(func() bool { return snapMemo.Get().Collection != nil }, func() {
+		renderCollection(th, state, snapMemo, pm, eng, st, dlMgr, sigs, getImage, invalidate)
+	}, func() {
+		tabSig := ui.NewSignal(snapMemo.Peek().Tab)
+		ui.Watch(func() int { return snapMemo.Get().Tab }, func(tab, _ int) {
+			tabSig.Set(tab)
 		})
-		activeTab := snap.Tab
-		if renderTabs(c.Key("search_tabs"), &activeTab, "单曲", "专辑", "歌单", "歌手").Changed() {
-			state.PerformSearch(pm, snap.Query, activeTab, invalidate)
-		}
-		if snap.Searching {
-			renderSongSkeleton(c, th)
-			return
-		}
-		if snap.Error != "" {
-			ui.Column(c).FillWidth().Gap(12).Children(func() {
-				ui.Text(c, snap.Error).FontSize(13).TextColor(th.Danger)
-				if components.Button(c.Key("search_retry"), "重试").AlignSelf(ui.Start).Disabled(pm == nil).Clicked() {
-					state.PerformSearch(pm, snap.Query, snap.Tab, invalidate)
-				}
+
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), components.PagePaddingAttr(), style.Gap(14)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+				ui.Text(func() string { return "搜索：" + snapMemo.Get().Query }).
+					Style(style.Grow(1), style.FontSize(24), style.FontWeight(style.Bold), style.TextColor(th.TextMain), style.MinWidth(0), style.MinHeight(32), style.SingleLine(true), style.Ellipsis("…"))
+				ui.Text(func() string { return "找到 " + itoa(snapMemo.Get().Total) + " 条结果" }).
+					Style(style.FontSize(12), style.TextColor(th.TextMuted))
 			})
-			return
-		}
-		if len(snap.Items) == 0 {
-			message := "未找到相关结果"
-			if snap.Query == "" {
-				message = "输入歌曲、歌手或专辑开始搜索"
-			}
-			components.EmptyState(c, th, icons.Search, message)
-			return
-		}
-		if snap.Tab != 0 {
-			renderCollectionResults(c, th, state, snap.Items, snap.Tab, pm, invalidate)
-			return
-		}
-		var current *plugin.MusicItem
-		if eng != nil {
-			current = eng.CurrentSong()
-		}
-		ui.List(c, &state.List, len(snap.Items), func(index int) {
-			item := snap.Items[index]
-			var play func()
-			if eng != nil {
-				play = func() { eng.SetQueue(snap.Items, index) }
-			}
-			renderMusicRow(c.Key(fmt.Sprintf("song_%d", index)), th, item, songRowOptions{Index: index, Current: current != nil && current.Key() == item.Key(), Play: play}, eng, st, dlMgr, getImage, invalidate, nil, nil)
-		}).Grow(1).MinHeight(0)
+			renderTabs(tabSig, "单曲", "专辑", "歌单", "歌手").Key("search_tabs").OnChange(func() {
+				snap := snapMemo.Peek()
+				state.PerformSearch(pm, snap.Query, tabSig.Peek(), invalidate)
+			})
+
+			ui.Dynamic(func() {
+				snap := snapMemo.Get()
+				if snap.Searching {
+					renderSongSkeleton(th)
+					return
+				}
+				if snap.Error != "" {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+						ui.Text(snap.Error).Style(style.FontSize(13), style.TextColor(th.Danger))
+						components.Button("重试").Key("search_retry").Style(style.AlignSelf(style.Start)).Disabled(pm == nil).OnClick(func() {
+							state.PerformSearch(pm, snap.Query, snap.Tab, invalidate)
+						})
+					})
+					return
+				}
+				if len(snap.Items) == 0 {
+					message := "未找到相关结果"
+					if snap.Query == "" {
+						message = "输入歌曲、歌手或专辑开始搜索"
+					}
+					components.EmptyState(th, icons.Search, message)
+					return
+				}
+				if snap.Tab != 0 {
+					renderCollectionResults(th, state, snap.Items, snap.Tab, pm, invalidate)
+					return
+				}
+				items := snap.Items
+				ui.List(items, func(it plugin.MusicItem) plugin.SongKey { return it.Key() }, func(item plugin.MusicItem, r ui.ListRow) {
+					var play func()
+					if eng != nil {
+						play = func() { eng.SetQueue(items, r.Index()) }
+					}
+					renderMusicRow(th, item, songRowOptions{IndexFn: r.Index, Play: play}, eng, st, dlMgr, sigs, getImage, invalidate, nil, nil)
+				}).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
+			})
+		})
 	})
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
 }

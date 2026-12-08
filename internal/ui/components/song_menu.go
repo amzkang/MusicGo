@@ -9,7 +9,10 @@ import (
 
 // SongMenu adds the shared queue and local-playlist actions to a song menu.
 func SongMenu(m *ui.Menu, song plugin.MusicItem, eng *player.Engine, st *store.Store, redraw func(), notice func(string)) {
-	if m.Item("下一首播放").Disabled(eng == nil).Chosen() && eng != nil {
+	m.Item("下一首播放").Disabled(eng == nil).OnClick(func() {
+		if eng == nil {
+			return
+		}
 		eng.PlayNext(song)
 		if notice != nil {
 			notice("已加入下一首")
@@ -17,7 +20,7 @@ func SongMenu(m *ui.Menu, song plugin.MusicItem, eng *player.Engine, st *store.S
 		if redraw != nil {
 			redraw()
 		}
-	}
+	})
 	songPlaylistMenu(m, song, st, redraw, notice)
 }
 
@@ -32,13 +35,16 @@ func songPlaylistMenu(m *ui.Menu, song plugin.MusicItem, st *store.Store, redraw
 		}
 		for _, list := range lists {
 			list := list
-			if sub.Item(list.Title).Chosen() && st != nil {
+			sub.Item(list.Title).OnClick(func() {
+				if st == nil {
+					return
+				}
 				item := song.Clone()
 				st.RunAsync(func() error { return st.AddSongToPlaylist(list.ID, item) }, redraw)
 				if notice != nil {
 					notice("已提交加入歌单")
 				}
-			}
+			})
 		}
 	})
 }

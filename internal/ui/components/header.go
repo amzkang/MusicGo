@@ -3,24 +3,27 @@ package components
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"musicgo/internal/ui/icons"
 	"musicgo/internal/ui/theme"
 )
 
-// HeaderState holds state for header search and controls
+// HeaderState holds state for header search and controls.
 type HeaderState struct {
 	Immersive          bool
-	SearchQuery        string
-	SearchHistory      []string
+	SearchQuery        *ui.Signal[string]
+	SearchHistory      func() []string
 	ClearSearchHistory func()
-	CanGoBack          bool
-	SettingsActive     bool
+	OnClearHistory     func()
+	CanGoBack          func() bool
+	SettingsActive     func() bool
+	DataVer            *ui.Signal[uint64]
 
 	// Maximized tells whether the window fills the screen. The button that
 	// maximizes it shows the glyph of the restored window while it does, so
 	// that the user sees what the button will do.
-	Maximized bool
+	Maximized *ui.Signal[bool]
 }
 
 // AccountChip is the logged-in account the header shows next to the settings
@@ -36,47 +39,43 @@ type AccountChip struct {
 // windowButtonHover is the color the window buttons take under the pointer:
 // the hover color, a little brighter, as it shows on the header, which is
 // darker than the panels the other buttons live on.
-func windowButtonHover(th *theme.Theme) ui.Color {
+func windowButtonHover(th *theme.Theme) s.Color {
 	return th.HoverBg.Mix(th.TextMain, 0.10)
 }
 
 // windowButtonPlate is the color of the round plate the window buttons sit
 // on. It is a light grey in both themes, as the buttons of the original
 // project are.
-func windowButtonPlate(th *theme.Theme) ui.Color {
+func windowButtonPlate(th *theme.Theme) s.Color {
 	return th.ActiveBg
 }
 
 // windowButtonGlyph is the color of the glyph of a window button. It is
 // dark on the light plate of the light theme, and light on the plate of the
 // dark theme.
-func windowButtonGlyph(th *theme.Theme) ui.Color {
+func windowButtonGlyph(th *theme.Theme) s.Color {
 	return th.TextSub
 }
 
-// windowButtonState plates a window button: a quiet plate at rest, a
+// windowButtonStyle plates a window button: a quiet plate at rest, a
 // brighter one under the pointer, and the deepest one while it is held.
-func windowButtonState(btn ui.Element, th *theme.Theme) {
-	switch {
-	case btn.Pressed():
-		btn.Background(th.ActiveBg)
-	case btn.Hovered():
-		btn.Background(windowButtonHover(th))
-	default:
-		btn.Background(windowButtonPlate(th))
-	}
+func windowButtonStyle(th *theme.Theme) s.Attr {
+	return s.Of(
+		s.Background(windowButtonPlate(th)),
+		s.Hover(s.Background(windowButtonHover(th))),
+		s.Pressed(s.Background(th.ActiveBg)),
+	)
 }
 
 // windowButtonSize is the diameter of the round plate of a window button.
 const windowButtonSize = 26
 
-// RenderHeader renders the modern native MyGo top bar
+// RenderHeader renders the modern native MyGo top bar.
 func RenderHeader(
-	c *ui.Context,
 	th *theme.Theme,
 	state *HeaderState,
-	account *AccountChip,
-	accountMenuOpen *bool,
+	account func() *AccountChip,
+	accountMenuOpen *ui.Signal[bool],
 	accountMode func() bool,
 	getImage func(string) *ui.Bitmap,
 	onAccountMode func(useAccount bool),
@@ -89,223 +88,263 @@ func RenderHeader(
 	onCloseClick func(),
 	onSettingsClick func(),
 ) {
-	surface := HeaderSurface(th)
-	if state.Immersive {
-		surface = ui.Transparent
+	c := ui.Current()
+	sizeReader := c.Size()
+	header := ui.Row().Style(
+		s.Width(s.Fill), s.Height(72), s.NoShrink(true),
+		s.BorderWidth(0), s.BorderColor(th.Border),
+		s.Align(s.Center),
+		s.Dynamic(func() s.Attr {
+			if state.Immersive {
+				w := sizeReader.Get().Width
+				return s.Padding(0, max(float32(24), w*0.045))
+			}
+			return s.Padding(0, 24)
+		}),
+	).DragWindow()
+	if !state.Immersive {
+		header.Draw(func(p *ui.Painter, r ui.Rect) { DrawGlass(p, r, th, th.HeaderBg) })
 	}
-	header := ui.Row(c).FillWidth().Height(72).Shrink(0).Background(surface).
-		Border(0, th.Border).Padding(0, 24).AlignItems(ui.Center).DragWindow()
+
 	buttonSize, glyphSize := float32(windowButtonSize), float32(13)
-	if state.Immersive {
-		w, _ := c.Size()
-		header.Padding(0, max(float32(24), w*0.045))
-	}
 	header.Children(func() {
 		if state.Immersive {
-			collapse := ui.ButtonBase(c.Key("lyric_collapse")).Label("收起歌词").Size(48, 48).Radius(24).Center().Cursor(ui.CursorPointer)
-			collapse.Children(func() { ui.Icon(c, icons.ChevronDown).Size(36, 36).TextColor(th.TextSub) })
-			if collapse.Clicked() && onBack != nil {
-				onBack()
-			}
-			return
-		} else {
-			// Navigation Back / Forward Buttons with clean SVG icons (Mark 1 Fixed)
-			ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-				backBtn := ui.ButtonBase(c.Key("nav_back")).Disabled(!state.CanGoBack || onBack == nil).
-					Size(32, 32).
-					Radius(16).
-					Background(th.PanelBg).
-					Border(1, th.Border).
-					Center().
-					Label("后退").
-					Cursor(ui.CursorPointer).
-					Tooltip("后退").
-					Children(func() {
-						ui.Icon(c, icons.ChevronLeft).Size(14, 14).TextColor(th.TextMain)
-					})
-				HoverLights(backBtn, th)
-				Scales(backBtn, 1, 0.94)
-				if backBtn.Clicked() && onBack != nil {
+			collapse := ui.ButtonBase().Key("lyric_collapse").Label("收起歌词").
+				Style(s.Width(48), s.Height(48), s.Radius(24), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer))
+			collapse.Children(func() {
+				ui.Icon(icons.ChevronDown).Style(s.Width(36), s.Height(36), s.TextColor(th.TextSub))
+			})
+			collapse.OnClick(func() {
+				if onBack != nil {
 					onBack()
 				}
+			})
+			return
+		}
 
-				if onForward != nil {
-					fwdBtn := ui.ButtonBase(c.Key("nav_forward")).
-						Size(32, 32).
-						Radius(16).
-						Background(th.PanelBg).
-						Border(1, th.Border).
-						Center().
-						Label("前进").
-						Cursor(ui.CursorPointer).
-						Tooltip("前进").
-						Children(func() {
-							ui.Icon(c, icons.ChevronRight).Size(14, 14).TextColor(th.TextMain)
-						})
-					HoverLights(fwdBtn, th)
-					Scales(fwdBtn, 1, 0.94)
-					if fwdBtn.Clicked() && onForward != nil {
+		// Navigation Back / Forward Buttons with clean SVG icons
+		ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+			backBtn := ui.ButtonBase().Key("nav_back").
+				Disabled(func() bool {
+					if state.DataVer != nil {
+						_ = state.DataVer.Get()
+					}
+					return onBack == nil || (state.CanGoBack != nil && !state.CanGoBack())
+				}).
+				Style(s.Width(32), s.Height(32), s.Radius(16), s.Background(th.PanelBg), s.BorderWidth(1), s.BorderColor(th.Border), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
+				Label("后退").
+				Tooltip("后退").
+				Children(func() {
+					ui.Icon(icons.ChevronLeft).Style(s.Width(14), s.Height(14), s.TextColor(th.TextMain))
+				}).
+				OnClick(func() {
+					if onBack != nil {
+						onBack()
+					}
+				})
+			HoverLights(backBtn, th)
+			Scales(backBtn, 1, 0.94)
+
+			if onForward != nil {
+				fwdBtn := ui.ButtonBase().Key("nav_forward").
+					Style(s.Width(32), s.Height(32), s.Radius(16), s.Background(th.PanelBg), s.BorderWidth(1), s.BorderColor(th.Border), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
+					Label("前进").
+					Tooltip("前进").
+					Children(func() {
+						ui.Icon(icons.ChevronRight).Style(s.Width(14), s.Height(14), s.TextColor(th.TextMain))
+					}).
+					OnClick(func() {
 						onForward()
-					}
-				}
-			})
-
-		}
-		ui.Box(c).Width(16).Shrink(0)
-		if !state.Immersive {
-			searchPlate := ui.Row(c).Label("全局搜索框").Width(280).MinWidth(130).Shrink(1).Height(38).Radius(19).
-				Background(th.CardBg).Border(1, th.Border).Padding(0, 14).Gap(8).AlignItems(ui.Center)
-			searchPlate.Children(func() {
-				ui.Icon(c, icons.Search).Size(14, 14).Shrink(0).TextColor(th.TextMuted)
-				renderSearchInput(c, th, state, searchPlate, onSearch)
-				if state.SearchQuery != "" {
-					clear := ui.ButtonBase(c.Key("clear_search")).Label("清除搜索").Size(18, 18).Center().Cursor(ui.CursorPointer)
-					clear.Children(func() { ui.Icon(c, icons.Close).Size(12, 12).TextColor(th.TextMuted) })
-					if clear.Clicked() {
-						state.SearchQuery = ""
-					}
-				}
-			})
-
-		}
-		ui.Spacer(c)
-		if account != nil && !state.Immersive {
-			chip := ui.ButtonBase(c.Key("header_account")).Label("账号："+account.Nickname).
-				Height(30).Shrink(0).Radius(15).Padding(0, 6).Center().Cursor(ui.CursorPointer).Tooltip(account.Platform)
-			menuOpen := accountMenuOpen != nil && *accountMenuOpen
-			if menuOpen || chip.Hovered() {
-				chip.Background(th.HoverBg)
-			} else {
-				chip.Background(th.PanelBg).Border(1, th.Border)
+					})
+				HoverLights(fwdBtn, th)
+				Scales(fwdBtn, 1, 0.94)
 			}
-			chip.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
-					avatar := ui.Box(c).Size(22, 22).Shrink(0).Radius(11).Background(th.ActiveBg).Center()
-					avatar.Children(func() {
-						if getImage != nil {
-							if bm := getImage(account.Avatar); bm != nil {
-								ui.Image(c, bm).Size(22, 22).Radius(11).Fit(ui.Cover)
-								return
-							}
-							if bm := getImage(account.Logo); bm != nil {
-								avatar.Radius(5.5)
-								ui.Image(c, bm).Size(22, 22).Radius(5.5).Fit(ui.Contain)
-								return
-							}
+		})
+
+		ui.Box().Style(s.Width(16), s.NoShrink(true))
+
+		searchPlate := ui.Row().Label("全局搜索框").Style(
+			s.Width(280), s.MinWidth(130), s.Shrink(1), s.Height(38), s.Radius(19),
+			s.Background(th.CardBg), s.BorderWidth(1), s.BorderColor(th.Border),
+			s.FocusWithin(s.BorderColor(th.Primary)),
+			s.Padding(0, 14), s.Gap(8), s.Align(s.Center),
+		)
+		searchPlate.Children(func() {
+			ui.Icon(icons.Search).Style(s.Width(14), s.Height(14), s.NoShrink(true), s.TextColor(th.TextMuted))
+			renderSearchInput(th, state, searchPlate, onSearch)
+			ui.Show(func() bool {
+				return state.SearchQuery != nil && state.SearchQuery.Get() != ""
+			}, func() {
+				clear := ui.ButtonBase().Key("clear_search").Label("清除搜索").
+					Style(s.Width(18), s.Height(18), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer))
+				clear.Children(func() {
+					ui.Icon(icons.Close).Style(s.Width(12), s.Height(12), s.TextColor(th.TextMuted))
+				})
+				clear.OnClick(func() {
+					if state.SearchQuery != nil {
+						state.SearchQuery.Set("")
+					}
+				})
+			})
+		})
+
+		ui.Spacer()
+
+		// Account chip / mode label
+		ui.Dynamic(func() {
+			if state.DataVer != nil {
+				_ = state.DataVer.Get()
+			}
+			var acct *AccountChip
+			if account != nil {
+				acct = account()
+			}
+			if acct == nil {
+				ui.Text("音源模式").Style(s.FontSize(12), s.TextColor(th.TextSub))
+				ui.Box().Style(s.Width(10), s.NoShrink(true))
+				return
+			}
+			chip := ui.ButtonBase().Key("header_account").Label("账号："+acct.Nickname).
+				Style(
+					s.Height(30), s.NoShrink(true), s.Radius(15), s.Padding(0, 6),
+					s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(th.HoverBg)),
+					s.Dynamic(func() s.Attr {
+						if accountMenuOpen != nil && accountMenuOpen.Get() {
+							return s.Background(th.HoverBg)
 						}
-						ui.Icon(c, icons.Headphone).Size(12, 12).TextColor(th.TextSub)
+						return s.Of(s.Background(th.PanelBg), s.BorderWidth(1), s.BorderColor(th.Border))
+					}),
+				).Tooltip(acct.Platform)
+			chip.Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(7)).Children(func() {
+					avatar := ui.Box().Style(
+						s.Width(22), s.Height(22), s.NoShrink(true), s.Background(th.ActiveBg),
+						s.Align(s.Center), s.Justify(s.Center),
+						s.Dynamic(func() s.Attr {
+							if getImage != nil && getImage(acct.Avatar) == nil && getImage(acct.Logo) != nil {
+								return s.Radius(5.5)
+							}
+							return s.Radius(11)
+						}),
+					)
+					avatar.Children(func() {
+						ui.Dynamic(func() {
+							if getImage != nil {
+								if bm := getImage(acct.Avatar); bm != nil {
+									ui.Image(bm).Fit(ui.Cover).Style(s.Width(22), s.Height(22), s.Radius(11))
+									return
+								}
+								if bm := getImage(acct.Logo); bm != nil {
+									ui.Image(bm).Fit(ui.Contain).Style(s.Width(22), s.Height(22), s.Radius(5.5))
+									return
+								}
+							}
+							ui.Icon(icons.Headphone).Style(s.Width(12), s.Height(12), s.TextColor(th.TextSub))
+						})
 					})
 					label := "音源模式"
 					if accountMode != nil && accountMode() {
-						label = account.Platform
+						label = acct.Platform
 					}
-					ui.Text(c, label).FontSize(12).TextColor(th.TextMain).SingleLine().Ellipsis("…").MaxWidth(96)
-					ui.Icon(c, icons.ChevronDown).Size(10, 10).TextColor(th.TextMuted)
+					ui.Text(label).Style(s.FontSize(12), s.TextColor(th.TextMain), s.SingleLine(true), s.Ellipsis("…"), s.MaxWidth(96))
+					ui.Icon(icons.ChevronDown).Style(s.Width(10), s.Height(10), s.TextColor(th.TextMuted))
 				})
 			})
-			if chip.Clicked() && accountMenuOpen != nil {
-				*accountMenuOpen = !*accountMenuOpen
-			}
-			renderAccountMenu(c, th, chip, account, accountMenuOpen, accountMode, getImage, onAccountMode, onAccountLogout)
-			ui.Box(c).Width(10).Shrink(0)
-		}
-		if account == nil && !state.Immersive {
-			ui.Text(c, "音源模式").FontSize(12).TextColor(th.TextSub)
-			ui.Box(c).Width(10).Shrink(0)
-		}
-		settings := ui.ButtonBase(c.Key("header_settings")).Label("偏好设置").
-			Size(32, 32).Shrink(0).Radius(16).Center().Cursor(ui.CursorPointer).Tooltip("偏好设置")
-		settingsColor := th.TextMain
-		if state.SettingsActive {
-			settingsColor = th.PrimaryText()
-			settings.Background(th.ActiveBg)
-		} else {
-			HoverLights(settings, th)
-		}
+			chip.OnClick(func() {
+				if accountMenuOpen != nil {
+					accountMenuOpen.Set(!accountMenuOpen.Peek())
+				}
+			})
+			renderAccountMenu(th, chip, acct, accountMenuOpen, accountMode, getImage, onAccountMode, onAccountLogout)
+			ui.Box().Style(s.Width(10), s.NoShrink(true))
+		})
+
+		settings := ui.ButtonBase().Key("header_settings").Label("偏好设置").
+			Style(
+				s.Width(32), s.Height(32), s.NoShrink(true), s.Radius(16),
+				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(th.HoverBg)),
+				s.Pressed(s.Background(th.ActiveBg)),
+				s.Dynamic(func() s.Attr {
+					if state.SettingsActive != nil && state.SettingsActive() {
+						return s.Background(th.ActiveBg)
+					}
+					return s.Attr{}
+				}),
+			).Tooltip("偏好设置")
 		Scales(settings, 1, 0.94)
-		settings.Children(func() { ui.Icon(c, icons.Settings).Size(18, 18).TextColor(settingsColor) })
-		if settings.Clicked() && onSettingsClick != nil {
-			onSettingsClick()
-		}
-		ui.Box(c).Width(16).Shrink(0)
+		settings.Children(func() {
+			ui.Icon(icons.Settings).Style(
+				s.Width(18), s.Height(18),
+				s.Dynamic(func() s.Attr {
+					if state.SettingsActive != nil && state.SettingsActive() {
+						return s.TextColor(th.PrimaryText())
+					}
+					return s.TextColor(th.TextMain)
+				}),
+			)
+		})
+		settings.OnClick(func() {
+			if onSettingsClick != nil {
+				onSettingsClick()
+			}
+		})
+		ui.Box().Style(s.Width(16), s.NoShrink(true))
 
 		// 3. Right: Window Controls
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			// Window Minimize, Maximize, Close
-			// Each one sits on a round light plate, as the buttons of
-			// the original project do, and tells the pointer is on it:
-			// the plate darkens and the glyph turns to the text color.
-			// They show no hint when the pointer rests on them: the
-			// glyph says what they do.
-			minBtn := ui.ButtonBase(c.Key("hdr_min_btn")).
-				Size(buttonSize, buttonSize).
-				Radius(buttonSize / 2).
-				Center().
-				Label("最小化").
-				Cursor(ui.CursorPointer).
-				Transition(ui.ElementTransition{Colors: true, Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
-			windowButtonState(minBtn, th)
+		winBtnAnim := ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Colors: true})
+		glyphStyle := s.Of(s.Width(glyphSize), s.Height(glyphSize), s.TextColor(windowButtonGlyph(th)), s.GroupHover(s.TextColor(th.TextMain)))
+
+		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+			minBtn := ui.ButtonBase().Key("hdr_min_btn").Group().
+				Style(s.Width(buttonSize), s.Height(buttonSize), s.Radius(buttonSize/2), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), windowButtonStyle(th), winBtnAnim).
+				Label("最小化")
 			Scales(minBtn, 1, 0.9)
 			minBtn.Children(func() {
-				minCol := windowButtonGlyph(th)
-				if minBtn.Hovered() {
-					minCol = th.TextMain
-				}
-				ui.Icon(c, icons.WindowMinimize).Size(glyphSize, glyphSize).TextColor(minCol)
+				ui.Icon(icons.WindowMinimize).Style(glyphStyle)
 			})
-			if minBtn.Clicked() && onMinClick != nil {
-				onMinClick()
-			}
+			minBtn.OnClick(func() {
+				if onMinClick != nil {
+					onMinClick()
+				}
+			})
 
-			// The button shows the glyph of what it will do: the
-			// square to maximize the window, and the two squares to
-			// restore it while the window is maximized.
-			maxIcon := icons.WindowMaximize
-			maxLabel := "最大化"
-			if state.Maximized {
-				maxIcon = icons.WindowRestore
-				maxLabel = "还原"
-			}
-
-			maxBtn := ui.ButtonBase(c.Key("hdr_max_btn")).
-				Size(buttonSize, buttonSize).
-				Radius(buttonSize / 2).
-				Center().
-				Label(maxLabel).
-				Cursor(ui.CursorPointer).
-				Transition(ui.ElementTransition{Colors: true, Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
-			windowButtonState(maxBtn, th)
+			maxBtn := ui.ButtonBase().Key("hdr_max_btn").Group().
+				Style(s.Width(buttonSize), s.Height(buttonSize), s.Radius(buttonSize/2), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), windowButtonStyle(th), winBtnAnim).
+				Label(func() string {
+					if state.Maximized != nil && state.Maximized.Get() {
+						return "还原"
+					}
+					return "最大化"
+				})
 			Scales(maxBtn, 1, 0.9)
 			maxBtn.Children(func() {
-				maxCol := windowButtonGlyph(th)
-				if maxBtn.Hovered() {
-					maxCol = th.TextMain
-				}
-				ui.Icon(c, maxIcon).Size(glyphSize, glyphSize).TextColor(maxCol)
+				ui.Icon(func() *ui.SVG {
+					if state.Maximized != nil && state.Maximized.Get() {
+						return icons.WindowRestore
+					}
+					return icons.WindowMaximize
+				}).Style(glyphStyle)
 			})
-			if maxBtn.Clicked() && onMaxClick != nil {
-				onMaxClick()
-			}
+			maxBtn.OnClick(func() {
+				if onMaxClick != nil {
+					onMaxClick()
+				}
+			})
 
-			closeBtn := ui.ButtonBase(c.Key("hdr_close_btn")).
-				Size(buttonSize, buttonSize).
-				Radius(buttonSize / 2).
-				Center().
-				Label("关闭").
-				Cursor(ui.CursorPointer).
-				Transition(ui.ElementTransition{Colors: true, Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
-			windowButtonState(closeBtn, th)
+			closeBtn := ui.ButtonBase().Key("hdr_close_btn").Group().
+				Style(s.Width(buttonSize), s.Height(buttonSize), s.Radius(buttonSize/2), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), windowButtonStyle(th), winBtnAnim).
+				Label("关闭")
 			Scales(closeBtn, 1, 0.9)
 			closeBtn.Children(func() {
-				closeCol := windowButtonGlyph(th)
-				if closeBtn.Hovered() {
-					closeCol = th.TextMain
-				}
-				ui.Icon(c, icons.WindowClose).Size(glyphSize, glyphSize).TextColor(closeCol)
+				ui.Icon(icons.WindowClose).Style(glyphStyle)
 			})
-			if closeBtn.Clicked() && onCloseClick != nil {
-				onCloseClick()
-			}
+			closeBtn.OnClick(func() {
+				if onCloseClick != nil {
+					onCloseClick()
+				}
+			})
 		})
 	})
 }
@@ -313,112 +352,127 @@ func RenderHeader(
 // renderAccountMenu draws the popover the account chip opens: the profile,
 // the library mode switch and the logout action.
 func renderAccountMenu(
-	c *ui.Context,
 	th *theme.Theme,
 	anchor ui.Element,
 	account *AccountChip,
-	open *bool,
+	open *ui.Signal[bool],
 	mode func() bool,
 	getImage func(string) *ui.Bitmap,
 	onMode func(useAccount bool),
 	onLogout func(),
 ) {
+	c := ui.Current()
 	if open == nil {
 		return
 	}
-	ui.PopoverBase(c, anchor, open, func(panel ui.Element) {
-		width, _ := c.Size()
-		panel.Label("账号菜单").
-			Margin(8, 0, 0, 0).
-			Width(min(252, width-24)).
-			Background(th.CardBg).Border(1, th.Border).Radius(16).
-			Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.18))
+	sizeReader := c.Size()
+	ui.PopoverBase(anchor, open, func(panel ui.Element) {
+		panel.Label("账号菜单").Style(
+			s.Margin(8, 0, 0, 0),
+			s.Dynamic(func() s.Attr {
+				return s.Width(min(252, sizeReader.Get().Width-24))
+			}),
+			s.Background(th.CardBg), s.BorderWidth(1), s.BorderColor(th.Border), s.Radius(16),
+			s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 32, Color: s.RGBA(0, 0, 0, 0.18)}),
+		)
 
-		ui.Column(c).FillWidth().Padding(14).Gap(8).Children(func() {
-			ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-				avatar := ui.Box(c).Size(44, 44).Shrink(0).Radius(22).Background(th.ActiveBg).Center()
+		ui.Column().Style(s.Width(s.Fill), s.Padding(14), s.Gap(8)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
+				avatar := ui.Box().Style(
+					s.Width(44), s.Height(44), s.NoShrink(true), s.Background(th.ActiveBg),
+					s.Align(s.Center), s.Justify(s.Center),
+					s.Dynamic(func() s.Attr {
+						if getImage != nil && getImage(account.Avatar) == nil && getImage(account.Logo) != nil {
+							return s.Radius(11)
+						}
+						return s.Radius(22)
+					}),
+				)
 				avatar.Children(func() {
-					if getImage != nil {
-						if bm := getImage(account.Avatar); bm != nil {
-							ui.Image(c, bm).Size(44, 44).Radius(22).Fit(ui.Cover)
-							return
+					ui.Dynamic(func() {
+						if getImage != nil {
+							if bm := getImage(account.Avatar); bm != nil {
+								ui.Image(bm).Fit(ui.Cover).Style(s.Width(44), s.Height(44), s.Radius(22))
+								return
+							}
+							if bm := getImage(account.Logo); bm != nil {
+								ui.Image(bm).Fit(ui.Contain).Style(s.Width(44), s.Height(44), s.Radius(11))
+								return
+							}
 						}
-						if bm := getImage(account.Logo); bm != nil {
-							avatar.Radius(11)
-							ui.Image(c, bm).Size(44, 44).Radius(11).Fit(ui.Contain)
-							return
-						}
-					}
-					ui.Icon(c, icons.Headphone).Size(20, 20).TextColor(th.TextSub)
+						ui.Icon(icons.Headphone).Style(s.Width(20), s.Height(20), s.TextColor(th.TextSub))
+					})
 				})
-				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					ui.Text(c, account.Nickname).FontSize(14).Bold().TextColor(th.TextMain).SingleLine().Ellipsis("…")
-					ui.Text(c, account.Platform).FontSize(11).TextColor(th.TextMuted).SingleLine().Ellipsis("…")
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+					ui.Text(account.Nickname).Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(th.TextMain), s.SingleLine(true), s.Ellipsis("…"))
+					ui.Text(account.Platform).Style(s.FontSize(11), s.TextColor(th.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
 					if account.VipLabel != "" {
-						ui.Text(c, account.VipLabel).FontSize(11).TextColor(th.TextSub).SingleLine().Ellipsis("…")
+						ui.Text(account.VipLabel).Style(s.FontSize(11), s.TextColor(th.TextSub), s.SingleLine(true), s.Ellipsis("…"))
 					}
 				})
 			})
 
-			ui.Box(c).FillWidth().Height(1).Shrink(0).Background(th.Border)
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(th.Border))
 
 			useAccount := mode != nil && mode()
-			renderAccountModeRow(c, th, "acct_mode_local", "音源模式", !useAccount, func() {
-				*open = false
+			renderAccountModeRow(th, "acct_mode_local", "音源模式", !useAccount, func() {
+				open.Set(false)
 				if onMode != nil {
 					onMode(false)
 				}
 			})
-			renderAccountModeRow(c, th, "acct_mode_account", "平台登录："+account.Platform, useAccount, func() {
-				*open = false
+			renderAccountModeRow(th, "acct_mode_account", "平台登录："+account.Platform, useAccount, func() {
+				open.Set(false)
 				if onMode != nil {
 					onMode(true)
 				}
 			})
 
-			ui.Box(c).FillWidth().Height(1).Shrink(0).Background(th.Border)
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(th.Border))
 
-			logout := ui.ButtonBase(c.Key("acct_logout")).Label("退出登录").
-				FillWidth().Height(34).Radius(8).Center().Cursor(ui.CursorPointer)
-			if logout.Hovered() {
-				logout.Background(th.HoverBg)
-			}
+			logout := ui.ButtonBase().Key("acct_logout").Label("退出登录").Style(
+				s.Width(s.Fill), s.Height(34), s.Radius(8), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(th.HoverBg)),
+			)
 			logout.Children(func() {
-				ui.Text(c, "退出登录").FontSize(12).TextColor(th.Danger)
+				ui.Text("退出登录").Style(s.FontSize(12), s.TextColor(th.Danger))
 			})
-			if logout.Clicked() {
-				*open = false
+			logout.OnClick(func() {
+				open.Set(false)
 				if onLogout != nil {
 					onLogout()
 				}
-			}
+			})
 		})
 	})
 }
 
 // renderAccountModeRow is one selectable row of the library mode switch.
-func renderAccountModeRow(c *ui.Context, th *theme.Theme, key, label string, active bool, onClick func()) {
-	row := ui.ButtonBase(c.Key(key)).Label(label).
-		FillWidth().Height(34).Radius(8).Padding(0, 10).Cursor(ui.CursorPointer)
+func renderAccountModeRow(th *theme.Theme, key, label string, active bool, onClick func()) {
+	row := ui.ButtonBase().Key(key).Label(label).Style(
+		s.Width(s.Fill), s.Height(34), s.Radius(8), s.Padding(0, 10), s.Cursor(s.CursorPointer),
+	)
 	if active {
-		row.Background(th.ActiveBg)
-	} else if row.Hovered() {
-		row.Background(th.HoverBg)
+		row.Style(s.Background(th.ActiveBg))
+	} else {
+		row.Style(s.Hover(s.Background(th.HoverBg)))
 	}
 	row.Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 			color := th.TextMain
 			if active {
 				color = th.PrimaryText()
 			}
-			ui.Text(c, label).FontSize(12).TextColor(color)
-			ui.Spacer(c)
+			ui.Text(label).Style(s.FontSize(12), s.TextColor(color))
+			ui.Spacer()
 			if active {
-				ui.Icon(c, icons.Check).Size(14, 14).TextColor(th.PrimaryText())
+				ui.Icon(icons.Check).Style(s.Width(14), s.Height(14), s.TextColor(th.PrimaryText()))
 			}
 		})
 	})
-	if row.Clicked() && !active {
-		onClick()
-	}
+	row.OnClick(func() {
+		if !active && onClick != nil {
+			onClick()
+		}
+	})
 }

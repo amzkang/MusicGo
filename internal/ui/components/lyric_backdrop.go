@@ -1,6 +1,7 @@
 package components
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"time"
 )
@@ -34,7 +35,7 @@ func (s *LyricBackdropState) draw(p *ui.Painter, r ui.Rect) {
 		progress = min(1, max(0, float32(p.Now().Sub(s.started))/float32(lyricBackdropFade)))
 		progress = 1 - (1-progress)*(1-progress)*(1-progress)
 	}
-	p.Fill(r, ui.Hex("#ffffff"), 0)
+	p.Fill(r, style.Hex("#ffffff"), 0)
 	area := ui.Rect{X: r.X - 144, Y: r.Y - 144, W: r.W + 288, H: r.H + 288}
 	if s.previous != nil {
 		alpha := float32(1)
@@ -49,8 +50,8 @@ func (s *LyricBackdropState) draw(p *ui.Painter, r ui.Rect) {
 	// Match the reference's 35% -> 24% artwork brightness across the page.
 	// A light application theme must not wash out the white lyric text.
 	p.FillGradient(r, ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
-		{Color: ui.RGBA(0, 0, 0, 0.65), At: 0},
-		{Color: ui.RGBA(0, 0, 0, 0.76), At: 1},
+		{Color: style.RGBA(0, 0, 0, 0.65), At: 0},
+		{Color: style.RGBA(0, 0, 0, 0.76), At: 1},
 	}}, 0)
 	if progress < 1 {
 		p.AnimationFrameRate(30)
@@ -73,5 +74,5 @@ func paintBackdropImage(p *ui.Painter, bm *ui.Bitmap, dst ui.Rect, alpha float32
 		src.Y = (src.H - height) / 2
 		src.H = height
 	}
-	p.ImageRegion(bm, src, dst, ui.ImageOptions{Tint: ui.RGB(255, 255, 255).Alpha(alpha)})
+	p.ImageRegion(bm, src, dst, ui.ImageOptions{Tint: style.RGB(255, 255, 255).Alpha(alpha)})
 }

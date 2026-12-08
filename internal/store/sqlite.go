@@ -624,7 +624,7 @@ func (s *Store) AddFavorite(song plugin.MusicItem) error {
 	_, err = s.db.Exec(`
 		INSERT INTO favorites (song_key, song_id, song_data, created_at)
 		VALUES (?, ?, ?, ?)
-		ON CONFLICT(song_key) DO UPDATE SET song_data = excluded.song_data
+		ON CONFLICT(song_key) DO UPDATE SET song_data = excluded.song_data, created_at = excluded.created_at
 	`, songKey(song), song.ID, string(data), time.Now().Unix())
 	if err != nil {
 		return err
@@ -830,7 +830,7 @@ func (s *Store) ImportBackup(data *BackupData) error {
 		if e != nil {
 			return e
 		}
-		if _, err = tx.Exec("INSERT INTO favorites(song_key,song_id,song_data,created_at) VALUES(?,?,?,?) ON CONFLICT(song_key) DO UPDATE SET song_data=excluded.song_data", songKey(song), song.ID, string(raw), now); err != nil {
+		if _, err = tx.Exec("INSERT INTO favorites(song_key,song_id,song_data,created_at) VALUES(?,?,?,?) ON CONFLICT(song_key) DO UPDATE SET song_data=excluded.song_data, created_at=excluded.created_at", songKey(song), song.ID, string(raw), now); err != nil {
 			return err
 		}
 	}

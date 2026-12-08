@@ -5,9 +5,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"musicgo/internal/lyric"
 	"musicgo/internal/player"
@@ -16,7 +18,7 @@ import (
 	"musicgo/internal/ui/theme"
 )
 
-// DesktopLyricWindow manages the independent floating GPU desktop lyric window
+// DesktopLyricWindow manages the independent floating GPU desktop lyric window.
 type DesktopLyricWindow struct {
 	mu            sync.RWMutex
 	win           *mygo.Window
@@ -30,9 +32,12 @@ type DesktopLyricWindow struct {
 	color         string
 	inactiveColor string
 	redraw        func()
+
+	ver         *ui.Signal[uint64]
+	bumpPending atomic.Bool
 }
 
-// NewDesktopLyricWindow creates the desktop lyric window manager
+// NewDesktopLyricWindow creates the desktop lyric window manager.
 func NewDesktopLyricWindow(eng *player.Engine, th *theme.Theme, cm *store.ConfigManager) *DesktopLyricWindow {
 	d := &DesktopLyricWindow{
 		eng:           eng,
@@ -42,6 +47,7 @@ func NewDesktopLyricWindow(eng *player.Engine, th *theme.Theme, cm *store.Config
 		opacity:       0.9,
 		color:         "#FA586A",
 		inactiveColor: "#CBD1DC",
+		ver:           ui.NewSignal[uint64](0),
 	}
 	if cm != nil {
 		cfg := cm.Get().DesktopLyric
@@ -135,7 +141,7 @@ func (d *DesktopLyricWindow) SetTheme(th *theme.Theme) {
 	d.requestRedraw()
 }
 
-// SetLyric updates the active lyric for rendering
+// SetLyric updates the active lyric for rendering.
 func (d *DesktopLyricWindow) SetLyric(parsed *lyric.ParsedLyric) {
 	d.mu.Lock()
 	d.parsed = parsed
@@ -151,7 +157,7 @@ func (d *DesktopLyricWindow) IsVisible() bool {
 	return win != nil && win.IsVisible()
 }
 
-// Show creates and displays the floating desktop lyric window
+// Show creates and displays the floating desktop lyric window.
 func (d *DesktopLyricWindow) Show() {
 	mygo.RunOnMain(func() {
 		d.mu.RLock()
@@ -202,7 +208,7 @@ func (d *DesktopLyricWindow) Show() {
 	})
 }
 
-// Hide hides the desktop lyric window
+// Hide hides the desktop lyric window.
 func (d *DesktopLyricWindow) Hide() {
 	mygo.RunOnMain(func() {
 		d.mu.RLock()
@@ -215,7 +221,7 @@ func (d *DesktopLyricWindow) Hide() {
 	})
 }
 
-// Toggle toggles the desktop lyric window
+// Toggle toggles the desktop lyric window.
 func (d *DesktopLyricWindow) Toggle() {
 	mygo.RunOnMain(func() {
 		if d.IsVisible() {
@@ -237,152 +243,259 @@ func (d *DesktopLyricWindow) visibilityChanged() {
 	d.requestRedraw()
 }
 
-// view builds the GPU desktop lyric frame
-func (d *DesktopLyricWindow) view(c *ui.Context) {
-	pos := d.eng.Position()
+type desktopLyricSnap struct {
+	parsed        *lyric.ParsedLyric
+	fontSize      float32
+	opacity       float32
+	lyricColor    s.Color
+	inactiveColor s.Color
+	locked        bool
+	th            *theme.Theme
+	title         string
+	line1         string
+	line2         string
+	current       lyric.Line
+	pos           float64
+	playing       bool
+}
 
+func (d *DesktopLyricWindow) snapshot() desktopLyricSnap {
+	pos := d.eng.Position()
 	d.mu.RLock()
-	parsed := d.parsed
-	fontSize := d.fontSize
-	opacity := d.opacity
-	lyricColor := ui.Hex(d.color)
-	inactiveLyricColor := ui.Hex(d.inactiveColor)
-	locked := d.locked
-	th := d.th
+	snap := desktopLyricSnap{
+		parsed:        d.parsed,
+		fontSize:      d.fontSize,
+		opacity:       d.opacity,
+		lyricColor:    s.Hex(d.color),
+		inactiveColor: s.Hex(d.inactiveColor),
+		locked:        d.locked,
+		th:            d.th,
+		pos:           pos,
+		playing:       d.eng.State() == player.StatePlaying,
+		title:         "MusicGo",
+		line1:         "MusicGo 原生桌面歌词",
+		line2:         "等待播放",
+	}
 	d.mu.RUnlock()
 
-	// The floating window always has a dark plate, independent of the library
-	// theme. Use a complete dark palette so text, icons and tooltips agree.
-	palette := theme.DarkTheme().ToMyGoTheme()
-	if th != nil {
-		palette.Font = th.ToMyGoTheme().Font
-	}
-	c.SetTheme(palette)
-	c.Root().Background(ui.Transparent).Radius(12).Clip()
-	primary, inactive := ui.Hex("#ffffff"), ui.Hex("#cbd1dc")
-	line1, line2 := "MusicGo 原生桌面歌词", "等待播放"
-	var current lyric.Line
-	title := "MusicGo"
 	if song := d.eng.CurrentSong(); song != nil {
-		title = song.Title
+		snap.title = song.Title
 		if song.Artist != "" {
-			title += " · " + song.Artist
+			snap.title += " · " + song.Artist
 		}
-		line1, line2 = song.Title, "暂无歌词"
+		snap.line1, snap.line2 = song.Title, "暂无歌词"
 	}
+	if snap.parsed != nil && len(snap.parsed.Lines) > 0 {
+		snap.line2 = ""
+		idx := snap.parsed.FindCurrentIndex(pos)
+		if idx >= 0 && idx < len(snap.parsed.Lines) {
+			snap.current = snap.parsed.Lines[idx]
+			snap.line1 = snap.current.Text
+			if idx+1 < len(snap.parsed.Lines) {
+				snap.line2 = snap.parsed.Lines[idx+1].Text
+			}
+		}
+	}
+	return snap
+}
 
-	if parsed != nil && len(parsed.Lines) > 0 {
-		line2 = ""
-		idx := parsed.FindCurrentIndex(pos)
-		if idx >= 0 && idx < len(parsed.Lines) {
-			current = parsed.Lines[idx]
-			line1 = parsed.Lines[idx].Text
-			if d.eng.IsPlaying() && len(current.Words) > 0 {
-				next := math.Inf(1)
-				for _, word := range current.Words {
-					start := float64(word.TimeMs) / 1000
-					if start > pos {
-						next = min(next, start-pos)
-					} else if pos < start+float64(word.DurationMs)/1000 {
-						next = min(next, 1.0/60)
-					}
-				}
-				if !math.IsInf(next, 1) {
-					c.After(max(time.Millisecond, time.Duration(next/max(d.eng.Speed(), 0.5)*float64(time.Second))))
-				}
-			}
-			if idx+1 < len(parsed.Lines) {
-				line2 = parsed.Lines[idx+1].Text
-				if d.eng.IsPlaying() {
-					until := float64(parsed.Lines[idx+1].TimeMs)/1000 - pos
-					c.After(max(time.Millisecond, time.Duration(until/d.eng.Speed()*float64(time.Second))))
-				}
-			}
-		}
-	}
+// view builds the GPU desktop lyric UI once when the window opens.
+func (d *DesktopLyricWindow) view() {
+	c := ui.Current()
+	tick := ui.NewSignal[uint64](0)
 
-	bgCol := ui.RGBA(20, 23, 29, max(float32(0.86), min(opacity, 1)))
-	button := func(label string, icon *ui.SVG, action func()) {
-		b := ui.ButtonBase(c.Key(label)).Label(label).Tooltip(label).
-			Size(28, 28).Shrink(0).Radius(7).Center().Cursor(ui.CursorPointer)
-		if b.Hovered() {
-			b.Background(ui.RGBA(255, 255, 255, 0.14))
+	snapMemo := ui.NewMemoFunc(func() desktopLyricSnap {
+		_ = d.ver.Get()
+		_ = tick.Get()
+		return d.snapshot()
+	}, nil)
+
+	// Schedule next word/line tick while playing.
+	ui.Watch(func() uint64 {
+		return d.ver.Get() + tick.Get()*31
+	}, func(_, _ uint64) {
+		snap := d.snapshot()
+		if !snap.playing || snap.parsed == nil || len(snap.parsed.Lines) == 0 {
+			return
 		}
-		b.Children(func() { ui.Icon(c, icon).Size(15, 15).TextColor(primary) })
-		if b.Clicked() {
-			action()
+		pos := snap.pos
+		idx := snap.parsed.FindCurrentIndex(pos)
+		if idx < 0 || idx >= len(snap.parsed.Lines) {
+			return
 		}
-	}
-	ui.Column(c).Label("桌面歌词面板").Fill().Background(bgCol).Radius(12).
-		Border(1, ui.RGBA(255, 255, 255, 0.14)).Padding(8, 14, 12).Gap(6).Children(func() {
-		ui.Row(c).FillWidth().Height(28).Shrink(0).AlignItems(ui.Center).Gap(4).Children(func() {
-			handle := ui.Row(c).Label("拖动桌面歌词").Grow(1).MinWidth(0).FillHeight().AlignItems(ui.Center)
-			if !locked {
-				handle.DragWindow().Cursor(ui.CursorGrab)
+		next := math.Inf(1)
+		cur := snap.parsed.Lines[idx]
+		for _, word := range cur.Words {
+			start := float64(word.TimeMs) / 1000
+			if start > pos {
+				next = min(next, start-pos)
+			} else if pos < start+float64(word.DurationMs)/1000 {
+				next = min(next, 1.0/60)
 			}
-			handle.Children(func() {
-				ui.Text(c, title).FontSize(12).TextColor(inactive).SingleLine().Ellipsis("…")
+		}
+		if idx+1 < len(snap.parsed.Lines) {
+			until := float64(snap.parsed.Lines[idx+1].TimeMs)/1000 - pos
+			if until > 0 {
+				next = min(next, until)
+			}
+		}
+		if !math.IsInf(next, 1) {
+			delay := max(time.Millisecond, time.Duration(next/max(d.eng.Speed(), 0.5)*float64(time.Second)))
+			cancel := c.After(delay, func() {
+				tick.Set(tick.Peek() + 1)
 			})
-			button("桌面歌词上一曲", icons.SkipLeft, d.eng.Prev)
-			playIcon, playLabel := icons.Play, "桌面歌词播放"
-			if d.eng.State() == player.StatePlaying {
-				playIcon, playLabel = icons.Pause, "桌面歌词暂停"
-			}
-			button(playLabel, playIcon, d.eng.TogglePlay)
-			button("桌面歌词下一曲", icons.SkipRight, d.eng.Next)
-			textButton := func(label, text string, action func()) {
-				b := ui.ButtonBase(c.Key(label)).Label(label).Tooltip(label).Size(28, 28).Shrink(0).Radius(7).Center().Cursor(ui.CursorPointer)
-				if b.Hovered() {
-					b.Background(ui.RGBA(255, 255, 255, 0.14))
+			ui.OnCleanup(cancel)
+		}
+	})
+
+	// Apply fixed dark theme for the floating plate.
+	ui.Effect(func() {
+		snap := snapMemo.Get()
+		palette := theme.DarkTheme().ToMyGoTheme()
+		if snap.th != nil {
+			palette.Font = snap.th.ToMyGoTheme().Font
+		}
+		c.SetTheme(palette)
+	})
+	c.Root().Style(s.Background(s.Transparent), s.Radius(12), s.Overflow(s.Clip))
+
+	primary, inactive := s.Hex("#ffffff"), s.Hex("#cbd1dc")
+
+	iconButton := func(key string, labelFn func() string, iconFn func() *ui.SVG, action func()) {
+		b := ui.ButtonBase().Key(key).Label(labelFn).Tooltip(labelFn).Style(
+			s.Width(28), s.Height(28), s.NoShrink(true), s.Radius(7),
+			s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))),
+		)
+		b.Children(func() { ui.Icon(iconFn).Style(s.Width(15), s.Height(15), s.TextColor(primary)) })
+		b.OnClick(action)
+	}
+	staticIconButton := func(label string, icon *ui.SVG, action func()) {
+		iconButton(label, func() string { return label }, func() *ui.SVG { return icon }, action)
+	}
+	textButton := func(label, text string, action func()) {
+		b := ui.ButtonBase().Key(label).Label(label).Tooltip(label).Style(
+			s.Width(28), s.Height(28), s.NoShrink(true), s.Radius(7),
+			s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))),
+		)
+		b.Children(func() { ui.Text(text).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(primary)) })
+		b.OnClick(action)
+	}
+
+	ui.Column().Label("桌面歌词面板").Style(
+		s.Width(s.Fill), s.Height(s.Fill),
+		s.Background(func() s.Color {
+			op := snapMemo.Get().opacity
+			return s.RGBA(20, 23, 29, max(float32(0.86), min(op, 1)))
+		}),
+		s.Radius(12), s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
+		s.Gap(6), s.Padding(8, 14, 12),
+	).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(28), s.NoShrink(true), s.Align(s.Center), s.Gap(4)).Children(func() {
+			ui.DynamicOn(func() bool { return snapMemo.Get().locked }, func(locked bool) {
+				handle := ui.Row().Label("拖动桌面歌词").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center))
+				if !locked {
+					handle.DragWindow().Style(s.Cursor(s.CursorGrab))
 				}
-				b.Children(func() { ui.Text(c, text).FontSize(12).Bold().TextColor(primary) })
-				if b.Clicked() {
-					action()
-				}
-			}
+				handle.Children(func() {
+					ui.Text(func() string { return snapMemo.Get().title }).
+						Style(s.FontSize(12), s.TextColor(inactive), s.SingleLine(true), s.Ellipsis("…"))
+				})
+			})
+			staticIconButton("桌面歌词上一曲", icons.SkipLeft, d.eng.Prev)
+			iconButton("desktop_play_toggle",
+				func() string {
+					if snapMemo.Get().playing {
+						return "桌面歌词暂停"
+					}
+					return "桌面歌词播放"
+				},
+				func() *ui.SVG {
+					if snapMemo.Get().playing {
+						return icons.Pause
+					}
+					return icons.Play
+				},
+				d.eng.TogglePlay,
+			)
+			staticIconButton("桌面歌词下一曲", icons.SkipRight, d.eng.Next)
 			textButton("缩小歌词字号", "A−", func() { d.changeFont(-2) })
 			textButton("放大歌词字号", "A+", func() { d.changeFont(2) })
 			textButton("切换歌词默认颜色", "未", func() { d.changeColor(true) })
 			textButton("切换歌词高亮颜色", "高", func() { d.changeColor(false) })
-			lockIcon, lockLabel := icons.LockOpen, "锁定桌面歌词位置"
-			if locked {
-				lockIcon, lockLabel = icons.LockClosed, "解锁桌面歌词位置"
-			}
-			button(lockLabel, lockIcon, func() {
-				d.mu.Lock()
-				d.locked = !d.locked
-				locked := d.locked
-				d.mu.Unlock()
-				if d.configMgr != nil {
-					_ = d.configMgr.UpdateAsync(func(cfg *store.AppConfig) { cfg.DesktopLyric.Lock = locked })
-				}
-				d.requestRedraw()
-			})
-			button("关闭桌面歌词", icons.Close, d.Hide)
-		})
-		body := ui.Column(c).FillWidth().Grow(1).MinHeight(0).Center().Gap(5)
-		if !locked {
-			body.DragWindow()
-		}
-		body.Children(func() {
-			ui.Box(c).Label("桌面歌词当前行").FillWidth().Children(func() {
-				if len(current.Words) > 0 {
-					spans := make([]ui.Span, 0, len(current.Words))
-					for _, word := range current.Words {
-						spans = append(spans, ui.Span{Text: word.Text, Color: inactiveLyricColor.Mix(lyricColor, word.Progress(pos))})
+			iconButton("desktop_lock_toggle",
+				func() string {
+					if snapMemo.Get().locked {
+						return "解锁桌面歌词位置"
 					}
-					ui.RichText(c, spans...).Label(line1).FillWidth().TextAlign(ui.Center).FontSize(fontSize).Bold().SingleLine().Ellipsis("…")
-				} else {
-					ui.Text(c, line1).FillWidth().TextAlign(ui.Center).
-						FontSize(fontSize).Bold().TextColor(lyricColor).SingleLine().Ellipsis("…")
-				}
-			})
-			if line2 != "" {
-				ui.Box(c).Label("桌面歌词下一行").FillWidth().Children(func() {
-					ui.Text(c, line2).FillWidth().TextAlign(ui.Center).
-						FontSize(fontSize * 0.7).TextColor(inactiveLyricColor).SingleLine().Ellipsis("…")
-				})
+					return "锁定桌面歌词位置"
+				},
+				func() *ui.SVG {
+					if snapMemo.Get().locked {
+						return icons.LockClosed
+					}
+					return icons.LockOpen
+				},
+				func() {
+					d.mu.Lock()
+					d.locked = !d.locked
+					locked := d.locked
+					d.mu.Unlock()
+					if d.configMgr != nil {
+						_ = d.configMgr.UpdateAsync(func(cfg *store.AppConfig) { cfg.DesktopLyric.Lock = locked })
+					}
+					d.requestRedraw()
+				},
+			)
+			staticIconButton("关闭桌面歌词", icons.Close, d.Hide)
+		})
+
+		ui.DynamicOn(func() bool { return snapMemo.Get().locked }, func(locked bool) {
+			body := ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center), s.Gap(5))
+			if !locked {
+				body.DragWindow()
 			}
+			body.Children(func() {
+				ui.Box().Label("桌面歌词当前行").Style(s.Width(s.Fill)).Children(func() {
+					ui.Show(func() bool { return len(snapMemo.Get().current.Words) > 0 }, func() {
+						ui.Spans(func() []ui.Span {
+							snap := snapMemo.Get()
+							spans := make([]ui.Span, 0, len(snap.current.Words))
+							for _, word := range snap.current.Words {
+								spans = append(spans, ui.Span{
+									Text:  word.Text,
+									Style: s.TextColor(snap.inactiveColor.Mix(snap.lyricColor, word.Progress(snap.pos))),
+								})
+							}
+							return spans
+						}).Label(func() string { return snapMemo.Get().line1 }).Style(
+							s.Width(s.Fill), s.TextAlign(s.Center),
+							s.FontSize(func() float32 { return snapMemo.Get().fontSize }),
+							s.FontWeight(s.Bold), s.SingleLine(true), s.Ellipsis("…"),
+						)
+					}, func() {
+						ui.Text(func() string { return snapMemo.Get().line1 }).Style(
+							s.Width(s.Fill), s.TextAlign(s.Center),
+							s.FontSize(func() float32 { return snapMemo.Get().fontSize }),
+							s.FontWeight(s.Bold),
+							s.TextColor(func() s.Color { return snapMemo.Get().lyricColor }),
+							s.SingleLine(true), s.Ellipsis("…"),
+						)
+					})
+				})
+
+				ui.Show(func() bool { return snapMemo.Get().line2 != "" }, func() {
+					ui.Box().Label("桌面歌词下一行").Style(s.Width(s.Fill)).Children(func() {
+						ui.Text(func() string { return snapMemo.Get().line2 }).Style(
+							s.Width(s.Fill), s.TextAlign(s.Center),
+							s.FontSize(func() float32 { return snapMemo.Get().fontSize * 0.7 }),
+							s.TextColor(func() s.Color { return snapMemo.Get().inactiveColor }),
+							s.SingleLine(true), s.Ellipsis("…"),
+						)
+					})
+				})
+			})
 		})
 	})
 }
@@ -391,7 +504,13 @@ func (d *DesktopLyricWindow) requestRedraw() {
 	d.mu.RLock()
 	win := d.win
 	d.mu.RUnlock()
-	if win != nil {
-		win.Invalidate()
+	if win == nil {
+		return
+	}
+	if d.bumpPending.CompareAndSwap(false, true) {
+		win.Update(func() {
+			d.bumpPending.Store(false)
+			d.ver.Set(d.ver.Peek() + 1)
+		})
 	}
 }

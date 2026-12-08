@@ -1415,7 +1415,12 @@ func (e *Engine) startPrefetchLocked() {
 	revision := e.pluginMgr.Revision()
 	cache := e.audioCache
 	quality := e.quality
+	// Worker 与令牌归还被拆开：GetMediaSource 跑插件代码，可能不感知 ctx
+	// 而挂死，若令牌在它手里，预取会静默永久失效。worker 只上报成功结果
+	// （缓冲 channel，永不阻塞），owner 至多等到期限便归还槽位。
+	result := make(chan *prefetchedSource, 1)
 	go func() {
+		defer close(result) // 失败也即时通知 owner，避免其空等到期
 		var source *plugin.MediaSource
 		var err error
 		local := false
@@ -1426,12 +1431,25 @@ func (e *Engine) startPrefetchLocked() {
 		} else {
 			source, err = e.pluginMgr.GetMediaSource(ctx, song, quality)
 		}
+		if err == nil && source != nil && (source.URL != "" || local) && ctx.Err() == nil && e.pluginMgr.Revision() == revision {
+			result <- &prefetchedSource{index: idx, source: source, at: time.Now(), revision: revision}
+		}
+	}()
+	go func() {
+		defer cancel()
+		t := time.NewTimer(6 * time.Second)
+		defer t.Stop()
+		var got *prefetchedSource
+		select {
+		case got = <-result:
+		case <-t.C:
+		}
 		e.mu.Lock()
 		<-e.prefetchSlot
 		if !e.closed && e.prefetchGen == gen {
 			e.prefetchCancel = nil
-			if err == nil && source != nil && (source.URL != "" || local) && ctx.Err() == nil && e.pluginMgr.Revision() == revision {
-				e.prefetch = &prefetchedSource{index: idx, source: source, at: time.Now(), revision: revision}
+			if got != nil {
+				e.prefetch = got
 			} else if e.pluginMgr.Revision() != revision && e.state == StatePlaying {
 				e.startPrefetchLocked()
 			}
@@ -1439,7 +1457,6 @@ func (e *Engine) startPrefetchLocked() {
 			e.startPrefetchLocked()
 		}
 		e.mu.Unlock()
-		cancel()
 	}()
 }
 

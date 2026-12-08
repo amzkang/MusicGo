@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"musicgo/internal/store"
 )
@@ -11,33 +12,33 @@ import (
 // Theme holds colors for rendering the native GPU UI
 type Theme struct {
 	Name            string
-	Background      ui.Color
-	HeaderBg        ui.Color
-	HeaderTextColor ui.Color
-	SidebarBg       ui.Color
-	PanelBg         ui.Color
-	HoverBg         ui.Color
-	ActiveBg        ui.Color
-	Border          ui.Color
-	Primary         ui.Color
-	TextMain        ui.Color
-	TextSub         ui.Color
-	TextMuted       ui.Color
-	PlayBarBg       ui.Color
-	CardBg          ui.Color
+	Background      s.Color
+	HeaderBg        s.Color
+	HeaderTextColor s.Color
+	SidebarBg       s.Color
+	PanelBg         s.Color
+	HoverBg         s.Color
+	ActiveBg        s.Color
+	Border          s.Color
+	Primary         s.Color
+	TextMain        s.Color
+	TextSub         s.Color
+	TextMuted       s.Color
+	PlayBarBg       s.Color
+	CardBg          s.Color
 	// Danger paints failures. It follows the theme, so that error text
 	// keeps its contrast on both surfaces.
-	Danger ui.Color
+	Danger s.Color
 
 	// Some clients use neutral buttons and playback controls beside their accent.
-	buttonBg          ui.Color
-	buttonText        ui.Color
-	buttonHover       ui.Color
-	playButtonBg      ui.Color
-	playButtonText    ui.Color
-	playButtonHover   ui.Color
-	progress          ui.Color
-	primaryForeground ui.Color
+	buttonBg          s.Color
+	buttonText        s.Color
+	buttonHover       s.Color
+	playButtonBg      s.Color
+	playButtonText    s.Color
+	playButtonHover   s.Color
+	progress          s.Color
+	primaryForeground s.Color
 }
 
 func FromConfig(cfg store.AppConfig) *Theme {
@@ -52,36 +53,36 @@ func FromConfig(cfg store.AppConfig) *Theme {
 
 // SetPlatformAccent leaves the selected palette intact outside account mode.
 func (t *Theme) SetPlatformAccent(platform string) {
-	t.buttonBg, t.buttonText, t.buttonHover, t.progress = ui.Color{}, ui.Color{}, ui.Color{}, ui.Color{}
-	t.playButtonBg, t.playButtonText, t.playButtonHover = ui.Color{}, ui.Color{}, ui.Color{}
-	t.primaryForeground = ui.Color{}
+	t.buttonBg, t.buttonText, t.buttonHover, t.progress = s.Color{}, s.Color{}, s.Color{}, s.Color{}
+	t.playButtonBg, t.playButtonText, t.playButtonHover = s.Color{}, s.Color{}, s.Color{}
+	t.primaryForeground = s.Color{}
 	switch platform {
 	case "QQ音乐":
 		// Keep the web accent as MusicGo's fallback for unverified desktop roles.
-		t.Primary = ui.Hex("#31c27c")
+		t.Primary = s.Hex("#31c27c")
 		// Official Windows 22.81: Button_Play/Pause -> MainWndBottom/play/pause.svg.
 		// https://y.qq.com/download/; all three states use the same SVG.
-		t.playButtonBg, t.playButtonText, t.playButtonHover = ui.Hex("#00f268"), ui.Hex("#000000"), ui.Hex("#00f268")
+		t.playButtonBg, t.playButtonText, t.playButtonHover = s.Hex("#00f268"), s.Hex("#000000"), s.Hex("#00f268")
 	case "汽水音乐":
 		// Official PC 3.7.0, assets/main-ClRriGJ-.css (main.asar).
 		// The green active state, neutral primary button and slider are separate roles.
-		t.Primary = ui.Hex("#00cb64")
+		t.Primary = s.Hex("#00cb64")
 		t.buttonBg, t.buttonText, t.buttonHover = t.TextMain.Alpha(.85), t.Background, t.TextMain
 		t.playButtonBg, t.playButtonText, t.playButtonHover = t.TextMain.Alpha(.05), t.TextMain.Alpha(.85), t.TextMain.Alpha(.1)
-		t.progress = ui.Hex("#666666")
+		t.progress = s.Hex("#666666")
 		if t.IsDark() {
-			t.buttonBg, t.buttonText, t.buttonHover = ui.Hex("#ffffff").Alpha(.85), ui.Hex("#121212"), ui.Hex("#ffffff")
-			white := ui.Hex("#ffffff")
+			t.buttonBg, t.buttonText, t.buttonHover = s.Hex("#ffffff").Alpha(.85), s.Hex("#121212"), s.Hex("#ffffff")
+			white := s.Hex("#ffffff")
 			t.playButtonBg, t.playButtonText, t.playButtonHover = white.Alpha(.05), white.Alpha(.85), white.Alpha(.1)
-			t.progress = ui.Hex("#b8b8b8")
+			t.progress = s.Hex("#b8b8b8")
 		}
 	case "酷狗概念版":
 		// Blue controls with white labels; the APK also ships a cyan v5 palette.
 		// Official Android 5.2.9: skin_common_widget_v3 / skin_playing_bar_progress.
 		// https://download.kugou.com/ (com.kugou.android.lite, versionCode 11590).
-		t.Primary = ui.Hex("#00b4ff")
-		t.primaryForeground = ui.Hex("#ffffff")
-		t.progress = ui.Hex("#51ccff")
+		t.Primary = s.Hex("#00b4ff")
+		t.primaryForeground = s.Hex("#ffffff")
+		t.progress = s.Hex("#51ccff")
 	}
 }
 
@@ -95,7 +96,7 @@ func (t *Theme) PlaybackButtonTheme(base *ui.Theme) *ui.Theme {
 	return buttonTheme(base, t.playButtonBg, t.playButtonText, t.playButtonHover)
 }
 
-func buttonTheme(base *ui.Theme, background, text, hover ui.Color) *ui.Theme {
+func buttonTheme(base *ui.Theme, background, text, hover s.Color) *ui.Theme {
 	if background.A == 0 {
 		return base
 	}
@@ -105,7 +106,7 @@ func buttonTheme(base *ui.Theme, background, text, hover ui.Color) *ui.Theme {
 	return &result
 }
 
-func (t *Theme) ProgressColor() ui.Color {
+func (t *Theme) ProgressColor() s.Color {
 	if t.progress.A != 0 {
 		return t.progress
 	}
@@ -117,14 +118,14 @@ func (t *Theme) ProgressColor() ui.Color {
 func DarkTheme() *Theme {
 	return &Theme{
 		Name:       "Dark",
-		Background: ui.Hex("#111111"), HeaderBg: ui.Hex("#111111"),
-		HeaderTextColor: ui.Hex("#f2f2f2"), SidebarBg: ui.Hex("#161616"),
-		PanelBg: ui.Hex("#111111"), HoverBg: ui.Hex("#232323"),
-		ActiveBg: ui.Hex("#2d2d2d"), Border: ui.Hex("#2a2a2a"),
-		Primary: ui.Hex("#5b8dff"), TextMain: ui.Hex("#f2f2f2"),
-		TextSub: ui.Hex("#a6a6a6"), TextMuted: ui.Hex("#9a9a9a"),
-		PlayBarBg: ui.Hex("#181818"), CardBg: ui.Hex("#191919"),
-		Danger: ui.Hex("#f87171"),
+		Background: s.Hex("#111111"), HeaderBg: s.Hex("#111111"),
+		HeaderTextColor: s.Hex("#f2f2f2"), SidebarBg: s.Hex("#161616"),
+		PanelBg: s.Hex("#111111"), HoverBg: s.Hex("#232323"),
+		ActiveBg: s.Hex("#2d2d2d"), Border: s.Hex("#2a2a2a"),
+		Primary: s.Hex("#5b8dff"), TextMain: s.Hex("#f2f2f2"),
+		TextSub: s.Hex("#a6a6a6"), TextMuted: s.Hex("#9a9a9a"),
+		PlayBarBg: s.Hex("#181818"), CardBg: s.Hex("#191919"),
+		Danger: s.Hex("#f87171"),
 	}
 }
 
@@ -133,38 +134,38 @@ func DarkTheme() *Theme {
 func LightTheme() *Theme {
 	return &Theme{
 		Name:       "Light",
-		Background: ui.Hex("#f6f6f6"), HeaderBg: ui.Hex("#f6f6f6"),
-		HeaderTextColor: ui.Hex("#1a1a1a"), SidebarBg: ui.Hex("#f1f1f1"),
-		PanelBg: ui.Hex("#f6f6f6"), HoverBg: ui.Hex("#eeeeee"),
-		ActiveBg: ui.Hex("#e6e6e6"), Border: ui.Hex("#e2e2e2"),
-		Primary: ui.Hex("#2563eb"), TextMain: ui.Hex("#1a1a1a"),
-		TextSub: ui.Hex("#5f5f5f"), TextMuted: ui.Hex("#6b6b6b"),
-		PlayBarBg: ui.Hex("#ffffff"), CardBg: ui.Hex("#ffffff"),
-		Danger: ui.Hex("#dc2626"),
+		Background: s.Hex("#f6f6f6"), HeaderBg: s.Hex("#f6f6f6"),
+		HeaderTextColor: s.Hex("#1a1a1a"), SidebarBg: s.Hex("#f1f1f1"),
+		PanelBg: s.Hex("#f6f6f6"), HoverBg: s.Hex("#eeeeee"),
+		ActiveBg: s.Hex("#e6e6e6"), Border: s.Hex("#e2e2e2"),
+		Primary: s.Hex("#2563eb"), TextMain: s.Hex("#1a1a1a"),
+		TextSub: s.Hex("#5f5f5f"), TextMuted: s.Hex("#6b6b6b"),
+		PlayBarBg: s.Hex("#ffffff"), CardBg: s.Hex("#ffffff"),
+		Danger: s.Hex("#dc2626"),
 	}
 }
 
 // OnPrimary follows the platform's foreground, otherwise choosing by contrast.
-func (t *Theme) OnPrimary() ui.Color {
+func (t *Theme) OnPrimary() s.Color {
 	if t.primaryForeground.A != 0 {
 		return t.primaryForeground
 	}
 	if luminance(t.Primary) > 0.179 {
-		return ui.Hex("#000000")
+		return s.Hex("#000000")
 	}
-	return ui.Hex("#ffffff")
+	return s.Hex("#ffffff")
 }
 
 // PrimaryText keeps bright platform accents readable as text and small icons.
 // Filled controls retain Primary; lyric overlays already use light text.
-func (t *Theme) PrimaryText() ui.Color {
+func (t *Theme) PrimaryText() s.Color {
 	if luminance(t.Primary) > 0.179 && luminance(t.TextMain) < 0.179 {
 		return t.Primary.Mix(t.TextMain, .6)
 	}
 	return t.Primary
 }
 
-func luminance(color ui.Color) float64 {
+func luminance(color s.Color) float64 {
 	linear := func(v uint8) float64 {
 		x := float64(v) / 255
 		if x <= 0.04045 {
@@ -181,39 +182,38 @@ func (t *Theme) IsDark() bool {
 }
 
 // SelectedBg keeps small accent text readable on selected neutral surfaces.
-func (t *Theme) SelectedBg() ui.Color {
+func (t *Theme) SelectedBg() s.Color {
 	return t.ActiveBg.Mix(t.CardBg, .5)
 }
 
 // PrimaryState preserves text contrast; near black/white it moves inward
 // so that the pointer still produces a visible change.
-func (t *Theme) PrimaryState(amount float32) ui.Color {
+func (t *Theme) PrimaryState(amount float32) s.Color {
 	if t.primaryForeground.A != 0 {
-		target := ui.Hex("#000000")
+		target := s.Hex("#000000")
 		if luminance(t.primaryForeground) < .179 {
-			target = ui.Hex("#ffffff")
+			target = s.Hex("#ffffff")
 		}
 		return t.Primary.Mix(target, amount)
 	}
 	brightness := luminance(t.Primary)
-	target := ui.Hex("#000000")
+	target := s.Hex("#000000")
 	if brightness < .02 || brightness > .179 && brightness < .8 {
-		target = ui.Hex("#ffffff")
+		target = s.Hex("#ffffff")
 	}
 	return t.Primary.Mix(target, amount)
 }
 
-// Stage is the fixed, inverted palette of the recommendation sleeves.
-// It is local to that artwork stage and never replaces the window's theme.
+// Stage supplies the fixed light foreground used over dark artwork overlays.
 func Stage() *Theme {
 	t := DarkTheme()
-	t.Background = ui.Hex("#242424")
-	t.TextMain = ui.Hex("#fafafa")
-	t.TextSub = ui.Hex("#bebebe")
+	t.Background = s.Hex("#242424")
+	t.TextMain = s.Hex("#fafafa")
+	t.TextSub = s.Hex("#bebebe")
 	t.Primary = t.TextMain
-	t.Border = ui.Hex("#707070")
-	t.HoverBg = ui.Hex("#424242")
-	t.ActiveBg = ui.Hex("#d8d8d8")
+	t.Border = s.Hex("#707070")
+	t.HoverBg = s.Hex("#424242")
+	t.ActiveBg = s.Hex("#d8d8d8")
 	return t
 }
 
@@ -221,7 +221,7 @@ func Stage() *Theme {
 // The library theme and MyGo's application palette are left intact.
 func (t *Theme) ForLyrics() *Theme {
 	result := *t
-	white := ui.Hex("#ffffff")
+	white := s.Hex("#ffffff")
 	result.TextMain = white
 	result.TextSub = white.Alpha(0.6)
 	result.TextMuted = white.Alpha(0.4)
@@ -230,9 +230,9 @@ func (t *Theme) ForLyrics() *Theme {
 	result.HoverBg = white.Alpha(0.12)
 	result.ActiveBg = white.Alpha(0.18)
 	if result.buttonBg.A != 0 {
-		result.buttonBg, result.buttonText, result.buttonHover = white.Alpha(.85), ui.Hex("#121212"), white
+		result.buttonBg, result.buttonText, result.buttonHover = white.Alpha(.85), s.Hex("#121212"), white
 		result.playButtonBg, result.playButtonText, result.playButtonHover = white.Alpha(.05), white.Alpha(.85), white.Alpha(.1)
-		result.progress = ui.Hex("#b8b8b8")
+		result.progress = s.Hex("#b8b8b8")
 	}
 	return &result
 }
@@ -304,12 +304,12 @@ func FromCustom(cfg *store.CustomThemeCfg) *Theme {
 
 // parseColor reads a color of the configuration, falling back to the color
 // the theme holds when the text is not a color.
-func parseColor(str string, fallback ui.Color) (color ui.Color) {
+func parseColor(str string, fallback s.Color) (color s.Color) {
 	color = fallback
 	defer func() {
 		if r := recover(); r != nil {
 			color = fallback
 		}
 	}()
-	return ui.Hex(str)
+	return s.Hex(str)
 }

@@ -6,6 +6,7 @@ package anim
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -50,7 +51,7 @@ const pageShift = 26
 // leaves the other way, and both fade. dir is 1 when the new page sits
 // below the old one in the sidebar, -1 when it sits above, and 0 to only
 // fade.
-func Page(dir int) ui.ElementTransition {
+func Page(dir int) s.Attr {
 	var in, out float32
 	switch {
 	case dir > 0:
@@ -58,11 +59,11 @@ func Page(dir int) ui.ElementTransition {
 	case dir < 0:
 		in, out = -pageShift, pageShift*0.7
 	}
-	return ui.ElementTransition{
-		Animation: &Normal,
-		Enter:     &ui.Motion{X: in, Opacity: 0},
-		Exit:      &ui.Motion{X: out, Opacity: 0},
-	}
+	return s.Of(
+		ui.Animate(&ui.Transition{Animation: Normal, Pose: true, Opacity: true}),
+		s.Enter(s.X(in), s.Opacity(0)),
+		s.Exit(s.X(out), s.Opacity(0)),
+	)
 }
 
 // ArtworkKey names the artwork of a song, so that the small cover in the
@@ -74,30 +75,29 @@ type ArtworkKey struct {
 
 // Artwork is how a song's artwork travels between the player bar and the
 // lyric page. Both covers of it share the key of the song they show.
-func Artwork(song string) ui.ElementTransition {
-	return ui.ElementTransition{
-		Animation: &Immersive,
+func Artwork(song string) s.Attr {
+	return ui.Animate(&ui.Transition{
+		Animation: Immersive,
 		Match:     ArtworkKey{Song: song},
-	}
+	})
 }
 
 // Tab is how the content of a tab comes in as another tab is chosen.
-func Tab() ui.ElementTransition {
-	return ui.ElementTransition{
-		Animation: &Leave,
-		Enter:     &ui.Motion{Y: 8, Opacity: 0},
-		Exit:      &ui.Motion{Y: -6, Opacity: 0},
-	}
+func Tab() s.Attr {
+	return s.Of(
+		ui.Animate(&ui.Transition{Animation: Leave, Pose: true, Opacity: true}),
+		s.Enter(s.Y(8), s.Opacity(0)),
+		s.Exit(s.Y(-6), s.Opacity(0)),
+	)
 }
 
 // LyricLine is how a lyric line goes as the lyrics scroll under the song
 // that plays: the window shifts by a line, and every line follows it,
 // while the one that comes in fades and the one that goes out fades.
-func LyricLine() ui.ElementTransition {
-	return ui.ElementTransition{
-		Position:  true,
-		Animation: &Lyric,
-		Enter:     &ui.Motion{Opacity: 0},
-		Exit:      &ui.Motion{Opacity: 0},
-	}
+func LyricLine() s.Attr {
+	return s.Of(
+		ui.Animate(&ui.Transition{Animation: Lyric, Position: true, Opacity: true}),
+		s.Enter(s.Opacity(0)),
+		s.Exit(s.Opacity(0)),
+	)
 }

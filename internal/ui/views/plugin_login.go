@@ -14,6 +14,7 @@ import (
 
 	qrcode "github.com/skip2/go-qrcode"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"musicgo/internal/plugin"
 	"musicgo/internal/store"
@@ -381,61 +382,94 @@ func requestLoginRedraw(invalidate func()) {
 }
 
 // renderLoginModal draws the QR-login modal over the window.
-func renderLoginModal(c *ui.Context, th *theme.Theme, state *PluginManagerViewState, pm *plugin.Manager, configMgr *store.ConfigManager, invalidate func()) {
-	// A close asked for by a background goroutine lands here, on the UI
-	// thread, which is the only writer of ShowLoginModal.
-	if state.LoginCloseRequested() {
-		requestLoginRedraw(invalidate)
-	}
-	if !state.LoginOpen() {
-		return
-	}
+func renderLoginModal(
+	th *theme.Theme,
+	state *PluginManagerViewState,
+	pm *plugin.Manager,
+	configMgr *store.ConfigManager,
+	sigs components.PlaybackSignals,
+	invalidate func(),
+) {
+	state.ensureSignals()
 
-	ui.Modal(c, &state.ShowLoginModal, func() {
-		platform, phase, msg, bitmap := state.LoginSnapshot()
-		ui.Column(c.Key("plugin_login_modal")).Label("扫码登录弹窗").Width(280).Gap(16).Children(func() {
-			ui.Text(c, "登录 "+platform).FillWidth().TextAlign(ui.Center).FontSize(18).Bold().TextColor(th.TextMain).SingleLine().Ellipsis("…")
+	// Sync background close requests and modal state onto loginOpenSig on the UI thread.
+	ui.Watch(func() uint64 {
+		var v uint64
+		if sigs.DataVer != nil {
+			v += sigs.DataVer.Get()
+		}
+		if state.uiVer != nil {
+			v += state.uiVer.Get() * 31
+		}
+		return v
+	}, func(_, _ uint64) {
+		if state.LoginCloseRequested() {
+			state.loginOpenSig.Set(false)
+		}
+	})
 
-			ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
-				switch phase {
-				case loginPhaseLoading:
-					ui.Box(c).Size(220, 220).Radius(12).Background(th.HoverBg).Center().Children(func() {
-						ui.Text(c, "正在获取二维码...").FontSize(13).TextColor(th.TextSub)
-					})
-				case loginPhaseError, loginPhaseExpired:
-					ui.Box(c).Size(220, 220).Radius(12).Background(th.HoverBg).Center().Children(func() {
-						ui.Icon(c, icons.Plugin).Size(32, 32).TextColor(th.TextMuted)
-					})
-				default:
-					ui.Box(c).Size(220, 220).Radius(12).Background(ui.Hex("#ffffff")).Center().Children(func() {
-						if bitmap != nil {
-							ui.Image(c, bitmap).Size(204, 204).Fit(ui.Contain)
-						}
-					})
-				}
-			})
+	// If the user dismisses the dialog via Escape or backdrop press, stop polling.
+	ui.Watch(state.loginOpenSig.Get, func(open, prev bool) {
+		if prev && !open {
+			state.CloseLoginUI()
+		}
+	})
 
-			statusCol := th.TextSub
-			switch phase {
-			case loginPhaseExpired, loginPhaseError:
-				statusCol = th.Danger
+	ui.Dialog(state.loginOpenSig, func(panel ui.Element) {
+		ui.Dynamic(func() {
+			if sigs.DataVer != nil {
+				_ = sigs.DataVer.Get()
 			}
-			if msg != "" {
-				ui.Text(c, msg).FillWidth().TextAlign(ui.Center).FontSize(13).TextColor(statusCol).MaxLines(3).Ellipsis("…")
+			if state.uiVer != nil {
+				_ = state.uiVer.Get()
 			}
+			platform, phase, msg, bitmap := state.LoginSnapshot()
+			ui.Column().Key("plugin_login_modal").Label("扫码登录弹窗").Style(style.Width(280), style.Gap(16)).Children(func() {
+				ui.Text("登录 "+platform).Style(style.Width(style.Fill), style.TextAlign(style.Center), style.FontSize(18), style.FontWeight(style.Bold), style.TextColor(th.TextMain), style.SingleLine(true), style.Ellipsis("…"))
 
-			ui.Row(c).FillWidth().Justify(ui.Center).Gap(10).Children(func() {
-				if phase != loginPhaseLoading {
-					refresh := components.Button(c.Key("login_refresh"), "刷新二维码")
-					if refresh.Clicked() && pm != nil {
-						beginPluginLogin(state, pm, configMgr, platform, invalidate)
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center)).Children(func() {
+					switch phase {
+					case loginPhaseLoading:
+						ui.Box().Style(style.Width(220), style.Height(220), style.Radius(12), style.Background(th.HoverBg), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+							ui.Text("正在获取二维码...").Style(style.FontSize(13), style.TextColor(th.TextSub))
+						})
+					case loginPhaseError, loginPhaseExpired:
+						ui.Box().Style(style.Width(220), style.Height(220), style.Radius(12), style.Background(th.HoverBg), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+							ui.Icon(icons.Plugin).Style(style.Width(32), style.Height(32), style.TextColor(th.TextMuted))
+						})
+					default:
+						ui.Box().Style(style.Width(220), style.Height(220), style.Radius(12), style.Background(style.Hex("#ffffff")), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+							if bitmap != nil {
+								ui.Image(bitmap).Fit(ui.Contain).Style(style.Width(204), style.Height(204))
+							}
+						})
 					}
+				})
+
+				statusCol := th.TextSub
+				switch phase {
+				case loginPhaseExpired, loginPhaseError:
+					statusCol = th.Danger
 				}
-				cancel := components.Button(c.Key("login_cancel"), "取消")
-				if cancel.Clicked() {
-					state.CloseLoginUI()
-					requestLoginRedraw(invalidate)
+				if msg != "" {
+					ui.Text(msg).Style(style.Width(style.Fill), style.TextAlign(style.Center), style.FontSize(13), style.TextColor(statusCol), style.MaxLines(3), style.Ellipsis("…"))
 				}
+
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Gap(10)).Children(func() {
+					if phase != loginPhaseLoading {
+						components.Button("刷新二维码").Key("login_refresh").OnClick(func() {
+							if pm != nil {
+								beginPluginLogin(state, pm, configMgr, platform, invalidate)
+								state.bumpUI()
+							}
+						})
+					}
+					components.Button("取消").Key("login_cancel").OnClick(func() {
+						state.CloseLoginUI()
+						state.loginOpenSig.Set(false)
+						requestLoginRedraw(invalidate)
+					})
+				})
 			})
 		})
 	})
