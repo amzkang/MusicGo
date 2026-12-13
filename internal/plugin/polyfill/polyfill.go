@@ -16,11 +16,22 @@ func SetupEnvironment(vm *goja.Runtime, loop *eventloop.EventLoop, userVars map[
 
 // SetupEnvironmentWithBoundary also guards asynchronous host jobs on the VM loop.
 func SetupEnvironmentWithBoundary(vm *goja.Runtime, loop *eventloop.EventLoop, userVars map[string]string, storage Storage, boundary func(func()), contexts ...context.Context) func(name string) goja.Value {
+	return setupEnvironment(vm, loop, userVars, storage, boundary, true, contexts...)
+}
+
+// SetupDiscoveryEnvironment configures a network-disabled environment with
+// ephemeral storage so untrusted plugin files can be inspected for metadata
+// without making outbound requests or touching persisted storage.
+func SetupDiscoveryEnvironment(vm *goja.Runtime, loop *eventloop.EventLoop, storage Storage, boundary func(func()), contexts ...context.Context) func(name string) goja.Value {
+	return setupEnvironment(vm, loop, nil, storage, boundary, false, contexts...)
+}
+
+func setupEnvironment(vm *goja.Runtime, loop *eventloop.EventLoop, userVars map[string]string, storage Storage, boundary func(func()), allowNetwork bool, contexts ...context.Context) func(name string) goja.Value {
 	RegisterMisc(vm, userVars)
 	RegisterStorage(vm, storage)
 
 	// Pre-create modules
-	axiosModule := createAxiosModule(vm, loop, boundary, contexts...)
+	axiosModule := createAxiosModule(vm, loop, boundary, allowNetwork, contexts...)
 	cheerioModule := CreateCheerioModule(vm)
 	cryptoModule := CreateCryptoJSModule(vm)
 	heModule := CreateHeModule(vm)

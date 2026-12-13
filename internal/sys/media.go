@@ -87,7 +87,17 @@ func (mc *MediaController) run() {
 		select {
 		case <-mc.done:
 			return
+		default:
+		}
+		select {
+		case <-mc.done:
+			return
 		case command := <-mc.commands:
+			select {
+			case <-mc.done:
+				return
+			default:
+			}
 			switch command.command {
 			case mygo.MediaPlay:
 				mc.eng.Play()
@@ -103,6 +113,11 @@ func (mc *MediaController) run() {
 				mc.eng.Seek(command.position.Seconds())
 			}
 		case <-mc.wake:
+		}
+		select {
+		case <-mc.done:
+			return
+		default:
 		}
 		song := mc.eng.CurrentSong()
 		if song == nil {

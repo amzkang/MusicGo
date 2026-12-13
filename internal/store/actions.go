@@ -1,6 +1,11 @@
 package store
 
-import "musicgo/internal/plugin"
+import (
+	"fmt"
+	"log"
+
+	"musicgo/internal/plugin"
+)
 
 // RunAsync keeps UI mutations ordered and flushes accepted work before Close.
 func (s *Store) RunAsync(fn func() error, redraw func()) {
@@ -25,6 +30,17 @@ func (s *Store) RunAsync(fn func() error, redraw func()) {
 	s.actionMu.Unlock()
 }
 func (s *Store) LastWriteError() error { s.mu.RLock(); defer s.mu.RUnlock(); return s.lastWriteError }
+func (s *Store) runActionSafely(fn func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("store async action panic: %v", r)
+			s.mu.Lock()
+			s.lastWriteError = fmt.Errorf("store action panic: %v", r)
+			s.mu.Unlock()
+		}
+	}()
+	fn()
+}
 func (s *Store) actionLoop() {
 	defer close(s.actionDone)
 	for {
@@ -43,7 +59,7 @@ func (s *Store) actionLoop() {
 				break
 			}
 			for _, fn := range batch {
-				fn()
+				s.runActionSafely(fn)
 			}
 		}
 		if stopping {

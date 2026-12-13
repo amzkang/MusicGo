@@ -53,7 +53,7 @@ type Manager struct {
 }
 
 func NewManager(pm *plugin.Manager, st *store.Store, cm *store.ConfigManager) *Manager {
-	m := &Manager{taskMap: make(map[string]*Task), active: make(map[string]*taskRun), available: make(map[string]bool), reserved: make(map[string]string), pluginMgr: pm, store: st, configMgr: cm, persistWake: make(chan struct{}, 1), persistStop: make(chan struct{}), persistDone: make(chan struct{}), client: &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 15 * time.Second}).DialContext, ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 60 * time.Second}}}
+	m := &Manager{taskMap: make(map[string]*Task), active: make(map[string]*taskRun), available: make(map[string]bool), reserved: make(map[string]string), pluginMgr: pm, store: st, configMgr: cm, persistWake: make(chan struct{}, 1), persistStop: make(chan struct{}), persistDone: make(chan struct{}), client: &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 15 * time.Second}).DialContext, ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 60 * time.Second, DisableCompression: true}}}
 	if st != nil {
 		for _, r := range st.ListDownloads() {
 			status := r.Status
@@ -182,6 +182,8 @@ func (m *Manager) AddTask(song plugin.MusicItem, quality string) (string, error)
 		t.Status = StatusQueued
 		t.ErrorMsg = ""
 		m.saveRecordLocked(t)
+		m.scheduleLocked()
+		go m.notifyUpdate()
 		return t.ID, nil
 	}
 	now := time.Now()
@@ -277,9 +279,14 @@ func (m *Manager) releasePaths(id string) {
 	}
 }
 func removeTaskFiles(t Task) {
-	for _, path := range []string{t.FilePath, t.LyricPath, partialPath(t)} {
+	part := partialPath(t)
+	meta := ""
+	if part != "" {
+		meta = part + ".meta"
+	}
+	for _, path := range []string{t.FilePath, t.LyricPath, part, meta} {
 		if path != "" {
-			os.Remove(path)
+			_ = os.Remove(path)
 		}
 	}
 }
@@ -370,7 +377,7 @@ func (m *Manager) scheduleLocked() {
 		m.epoch++
 		ctx, cancel := context.WithCancel(context.Background())
 		next.Status = StatusDownloading
-		run := &taskRun{task: taskCopy(next), epoch: m.epoch, ctx: ctx, cancel: cancel}
+		run := &taskRun{task: taskCopy(next), epoch: m.epoch, ctx: ctx, cancel: cancel, final: next.FilePath, lyric: next.LyricPath}
 		m.active[next.ID] = run
 		m.saveRecordLocked(next)
 		m.workers.Add(1)
@@ -558,6 +565,16 @@ func (m *Manager) reservePath(task Task, dir, base, ext string) (string, error) 
 	m.pathMu.Lock()
 	defer m.pathMu.Unlock()
 	candidate := task.FilePath
+	if candidate != "" {
+		sameDir := filepath.Clean(filepath.Dir(candidate)) == filepath.Clean(dir)
+		sameExt := strings.EqualFold(filepath.Ext(candidate), ext)
+		if !sameDir || !sameExt {
+			if m.reserved[candidate] == task.ID {
+				delete(m.reserved, candidate)
+			}
+			candidate = ""
+		}
+	}
 	if candidate == "" {
 		candidate = filepath.Join(dir, base+ext)
 	}
@@ -580,55 +597,62 @@ func (m *Manager) reservePath(task Task, dir, base, ext string) (string, error) 
 		candidate = filepath.Join(dir, base+"-"+suffix+extra+ext)
 	}
 }
-func (m *Manager) publish(run *taskRun, dir, base, ext string) error {
+func (m *Manager) claimPublishTarget(run *taskRun, dir, base, ext string) (linked bool, dst *os.File, err error) {
 	m.pathMu.Lock()
 	defer m.pathMu.Unlock()
+	advanceName := func(i *int) {
+		old := run.final
+		if m.reserved[old] == run.task.ID {
+			delete(m.reserved, old)
+		}
+		for {
+			run.final = filepath.Join(dir, fmt.Sprintf("%s-%s-%d%s", base, run.task.ID, *i+1, ext))
+			if owner := m.reserved[run.final]; owner == "" || owner == run.task.ID {
+				break
+			}
+			*i++
+		}
+		m.reserved[run.final] = run.task.ID
+	}
 	// Link is atomic and refuses to overwrite any existing destination.
 	for i := 0; ; i++ {
 		if err := run.ctx.Err(); err != nil {
-			return err
+			return false, nil, err
 		}
 		err := os.Link(run.part, run.final)
 		if err == nil {
-			return os.Remove(run.part)
+			return true, nil, nil
 		}
 		if os.IsExist(err) {
-			for {
-				run.final = filepath.Join(dir, fmt.Sprintf("%s-%s-%d%s", base, run.task.ID, i+1, ext))
-				if owner := m.reserved[run.final]; owner == "" || owner == run.task.ID {
-					break
-				}
-				i++
-			}
-			m.reserved[run.final] = run.task.ID
+			advanceName(&i)
 			continue
 		}
 		// Filesystems without hard links still use exclusive creation, never rename-overwrite.
-		dst, e := os.OpenFile(run.final, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+		file, e := os.OpenFile(run.final, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 		if os.IsExist(e) {
-			// 与 Link 冲突分支同样推进候选名，否则在不支持硬链接的文件系统上
-			// Link 恒定非 EEXIST 失败、名字永不前进，这里会空转死循环。
-			for {
-				run.final = filepath.Join(dir, fmt.Sprintf("%s-%s-%d%s", base, run.task.ID, i+1, ext))
-				if owner := m.reserved[run.final]; owner == "" || owner == run.task.ID {
-					break
-				}
-				i++
-			}
-			m.reserved[run.final] = run.task.ID
+			advanceName(&i)
 			continue
 		}
 		if e != nil {
-			return e
+			return false, nil, e
 		}
+		return false, file, nil
+	}
+}
+func (m *Manager) publish(run *taskRun, dir, base, ext string) error {
+	linked, dst, err := m.claimPublishTarget(run, dir, base, ext)
+	if err != nil {
+		return err
+	}
+	if !linked {
 		src, e := os.Open(run.part)
 		if e != nil {
-			dst.Close()
-			os.Remove(run.final)
+			_ = dst.Close()
+			_ = os.Remove(run.final)
 			return e
 		}
 		_, e = io.Copy(dst, src)
-		src.Close()
+		_ = src.Close()
 		if e == nil {
 			e = dst.Sync()
 		}
@@ -637,11 +661,16 @@ func (m *Manager) publish(run *taskRun, dir, base, ext string) error {
 			e = closeErr
 		}
 		if e != nil {
-			os.Remove(run.final)
+			_ = os.Remove(run.final)
 			return e
 		}
-		return os.Remove(run.part)
 	}
+	// run.final is durably published; cleanup of temp files is best-effort so a
+	// transient Windows antivirus/indexer handle on .part never marks a
+	// completed download as failed.
+	_ = os.Remove(run.part)
+	_ = os.Remove(run.part + ".meta")
+	return nil
 }
 
 // resolveSource gives downloads the same recovery path as playback. Match both
@@ -740,23 +769,57 @@ func (m *Manager) downloadSong(run *taskRun) error {
 			}
 		}
 	}
+	metaPath := run.part + ".meta"
+	sourceSig := fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))
 	var existing int64
-	if info, e := os.Stat(run.part); e == nil {
-		existing = info.Size()
+	var ifRange string
+	if info, e := os.Stat(run.part); e == nil && info.Size() > 0 {
+		if rawMeta, me := os.ReadFile(metaPath); me == nil {
+			lines := strings.SplitN(strings.TrimSpace(string(rawMeta)), "\n", 2)
+			if len(lines) >= 1 && lines[0] == sourceSig {
+				existing = info.Size()
+				if len(lines) == 2 {
+					ifRange = strings.TrimSpace(lines[1])
+				}
+			} else {
+				// Source URL changed across retries; discard stale partial bytes to prevent corruption.
+				_ = os.Remove(run.part)
+				_ = os.Remove(metaPath)
+			}
+		} else {
+			_ = os.Remove(run.part)
+		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	doRequest := func(offset int64, validator string) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		req.Header.Set("Accept-Encoding", "identity")
+		if offset > 0 {
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+			if validator != "" {
+				req.Header.Set("If-Range", validator)
+			}
+		}
+		return m.client.Do(req)
+	}
+	resp, err := doRequest(existing, ifRange)
 	if err != nil {
 		return err
 	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	if existing > 0 {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", existing))
-	}
-	resp, err := m.client.Do(req)
-	if err != nil {
-		return err
+	if existing > 0 && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		_ = resp.Body.Close()
+		_ = os.Remove(run.part)
+		_ = os.Remove(metaPath)
+		existing = 0
+		resp, err = doRequest(0, "")
+		if err != nil {
+			return err
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 && resp.StatusCode != 206 {
@@ -774,6 +837,11 @@ func (m *Manager) downloadSong(run *taskRun) error {
 	} else {
 		existing = 0
 	}
+	validator := strings.TrimSpace(resp.Header.Get("ETag"))
+	if validator == "" {
+		validator = strings.TrimSpace(resp.Header.Get("Last-Modified"))
+	}
+	_ = os.WriteFile(metaPath, []byte(sourceSig+"\n"+validator), 0600)
 	file, err := os.OpenFile(run.part, flags, 0644)
 	if err != nil {
 		return err
@@ -881,6 +949,23 @@ func (m *Manager) downloadSong(run *taskRun) error {
 	return nil
 }
 
+var filenameIllegalRe = regexp.MustCompile(`[\\/:*?"<>|\x00-\x1f]`)
+
+func isWindowsReservedFilename(name string) bool {
+	upper := strings.ToUpper(strings.TrimRight(name, ". "))
+	if dot := strings.IndexByte(upper, '.'); dot >= 0 {
+		upper = upper[:dot]
+	}
+	switch upper {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	default:
+		return false
+	}
+}
+
 // formatFilename replaces placeholders and strips filesystem-illegal characters
 func formatFilename(pattern string, song plugin.MusicItem) string {
 	artist := song.Artist
@@ -903,13 +988,24 @@ func formatFilename(pattern string, song plugin.MusicItem) string {
 		"{platform}", song.Platform,
 	)
 	name := r.Replace(pattern)
-
-	// Replace illegal characters: \ / : * ? " < > |
-	illegal := regexp.MustCompile(`[\\/:*?"<>|]`)
-	name = illegal.ReplaceAllString(name, "_")
-	name = strings.TrimSpace(name)
-	if name == "" {
+	if strings.TrimSpace(name) == "" {
 		name = fmt.Sprintf("music_%s", song.ID)
+	}
+
+	// Replace illegal characters including path separators and ASCII control chars.
+	name = filenameIllegalRe.ReplaceAllString(name, "_")
+	name = strings.TrimSpace(name)
+	name = strings.TrimRight(name, ". ")
+	// Keep filenames safely under common 255-byte/UTF-16 limits with room for suffixes/ext.
+	runes := []rune(name)
+	if len(runes) > 120 {
+		name = strings.TrimRight(string(runes[:120]), ". ")
+	}
+	if name == "" || name == "." || name == ".." {
+		name = "music_track"
+	}
+	if isWindowsReservedFilename(name) {
+		name = "_" + name
 	}
 	return name
 }

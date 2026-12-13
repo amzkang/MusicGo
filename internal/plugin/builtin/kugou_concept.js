@@ -478,11 +478,11 @@ async function getAlbumInfo(albumItem, page) {
   return {
     isEnd: page * 100 >= res.data.total,
     musicList: (res.data.info || []).map((it) => {
-      const parts = it.filename.split("-");
+      const parts = splitCloudName(it.filename || it.songname || "");
       return {
         id: it.hash,
-        title: (parts[1] || it.filename).trim(),
-        artist: parts[0].trim(),
+        title: parts[1] || String(it.filename || "").trim(),
+        artist: parts[0],
         album: albumItem.title || albumItem.album,
         album_id: it.album_id,
         album_audio_id: it.album_audio_id,
@@ -522,12 +522,23 @@ async function getTopLists() {
 }
 
 async function getTopListDetail(topListItem) {
-  const res = (await axios.get(`http://mobilecdnbj.kugou.com/api/v3/rank/song?version=9108&ranktype=0&plat=0&pagesize=100&area_code=1&page=1&volid=35050&rankid=${topListItem.id}&with_res_tag=0`, {
+  const res = (await axios.get("http://mobilecdnbj.kugou.com/api/v3/rank/song", {
+    params: {
+      version: 9108,
+      ranktype: 0,
+      plat: 0,
+      pagesize: 100,
+      area_code: 1,
+      page: 1,
+      volid: 35050,
+      rankid: topListItem.id,
+      with_res_tag: 0,
+    },
     headers: webHeaders,
     timeout: 15000,
   })).data;
   return Object.assign({}, topListItem, {
-    musicList: (res.data.data.info || []).map(formatRankItem),
+    musicList: ((res && res.data && res.data.info) || []).map(formatRankItem),
   });
 }
 
@@ -540,7 +551,7 @@ const lyricHeaders = {
 
 async function getLyric(musicItem) {
   const search = (await axios.get("https://lyrics.kugou.com/search", {
-    params: { ver: 1, man: "yes", client: "pc", keyword: musicItem.title, hash: musicItem.id, timelength: musicItem.duration || 0 },
+    params: { ver: 1, man: "yes", client: "pc", keyword: musicItem.title, hash: musicItem.id, timelength: Math.round((musicItem.duration || 0) * 1000) },
     headers: lyricHeaders,
     timeout: 2500,
   })).data;
@@ -593,9 +604,10 @@ async function fetchUnionVipLabel() {
     const d = (res && res.data) || {};
     // 概念版 VIP 状态在 busi_vip 数组的 concept 条目里（根级 vip_type 是主站 VIP）
     const concept = (Array.isArray(d.busi_vip) ? d.busi_vip : []).find((v) => v && v.busi_type === "concept");
-    const active = !!(concept && concept.vip_end_time && concept.vip_end_time > "");
+    const end = concept && concept.vip_end_time ? String(concept.vip_end_time).trim() : "";
+    const endMs = end ? Date.parse(end.replace(" ", "T")) : NaN;
+    const active = !!(end && (Number.isNaN(endMs) || endMs > Date.now()));
     if (!active) return "";
-    const end = String(concept.vip_end_time);
     const day = end.replace(/\s.*$/, "").replace(/-/g, ".");
     return "概念版VIP 至 " + day;
   } catch (e) {
@@ -613,8 +625,8 @@ async function getUserProfile() {
     p: liteRsaHex({ token: vars.token, clienttime: clienttime }),
     userid: Number(vars.userid),
   }, { "x-router": "usercenter.kugou.com" }), fetchUnionVipLabel()]);
-  if (res && res.status !== 1 && res.error_code !== 0) {
-    throw new Error("个人信息获取失败 " + (res.error_code !== undefined ? res.error_code : ""));
+  if (!res || res.status !== 1 || (res.error_code && res.error_code !== 0)) {
+    throw new Error("个人信息获取失败 " + (res && res.error_code !== undefined ? res.error_code : ""));
   }
   const info = (res && res.data) || {};
   return {
@@ -639,8 +651,8 @@ async function getUserSheets() {
     page: 1,
     pagesize: 30,
   }, { "x-router": "cloudlist.service.kugou.com" });
-  if (res && res.status !== 1 && res.error_code !== 0) {
-    throw new Error("歌单获取失败 " + (res.error_code !== undefined ? res.error_code : ""));
+  if (!res || res.status !== 1 || (res.error_code && res.error_code !== 0)) {
+    throw new Error("歌单获取失败 " + (res && res.error_code !== undefined ? res.error_code : ""));
   }
   const d = (res && res.data) || {};
   const raw = d.list || d.info || (Array.isArray(d) ? d : []);
@@ -678,8 +690,8 @@ async function getSheetSongs(sheetId, page) {
     show_cover: 1,
     token: vars.token,
   }, { "x-router": "cloudlist.service.kugou.com" });
-  if (res && res.status !== 1 && res.error_code !== 0) {
-    throw new Error("歌单歌曲获取失败 " + (res.error_code !== undefined ? res.error_code : ""));
+  if (!res || res.status !== 1 || (res.error_code && res.error_code !== 0)) {
+    throw new Error("歌单歌曲获取失败 " + (res && res.error_code !== undefined ? res.error_code : ""));
   }
   const d = (res && res.data) || {};
   const arr = d.list || d.info || [];

@@ -38,7 +38,7 @@ func CreateCryptoJSModule(vm *goja.Runtime) *goja.Object {
 		_ = obj.Set("words", words)
 
 		_ = obj.Set("toString", func(call goja.FunctionCall) goja.Value {
-			if len(call.Arguments) > 0 && !goja.IsUndefined(call.Arguments[0]) {
+			if len(call.Arguments) > 0 && !goja.IsUndefined(call.Arguments[0]) && !goja.IsNull(call.Arguments[0]) {
 				encObj := call.Arguments[0].ToObject(vm)
 				stringify := encObj.Get("stringify")
 				if fn, ok := goja.AssertFunction(stringify); ok {
@@ -61,18 +61,31 @@ func CreateCryptoJSModule(vm *goja.Runtime) *goja.Object {
 		if obj, ok := v.(*goja.Object); ok {
 			if wordsVal := obj.Get("words"); wordsVal != nil && !goja.IsUndefined(wordsVal) && !goja.IsNull(wordsVal) {
 				words := wordsVal.ToObject(vm)
-				length := int(words.Get("length").ToInteger())
+				var length int64
+				if lenVal := words.Get("length"); lenVal != nil && !goja.IsUndefined(lenVal) && !goja.IsNull(lenVal) {
+					length = lenVal.ToInteger()
+				}
+				if length < 0 {
+					length = 0
+				}
+				const maxCryptoBytes = 32 << 20
+				if length > maxCryptoBytes/4 {
+					panic(vm.NewTypeError("crypto WordArray length exceeds limit"))
+				}
 				sigBytes := length * 4
-				if sigVal := obj.Get("sigBytes"); sigVal != nil && !goja.IsUndefined(sigVal) {
-					sigBytes = int(sigVal.ToInteger())
+				if sigVal := obj.Get("sigBytes"); sigVal != nil && !goja.IsUndefined(sigVal) && !goja.IsNull(sigVal) {
+					sigBytes = sigVal.ToInteger()
 				}
 				if sigBytes < 0 {
 					sigBytes = 0
 				}
-				res := make([]byte, sigBytes)
+				if sigBytes > maxCryptoBytes {
+					panic(vm.NewTypeError("crypto sigBytes exceeds limit"))
+				}
+				res := make([]byte, int(sigBytes))
 				for i := range res {
-					if i/4 < length {
-						if value := words.Get(fmt.Sprint(i / 4)); value != nil && !goja.IsUndefined(value) {
+					if int64(i/4) < length {
+						if value := words.Get(fmt.Sprint(i / 4)); value != nil && !goja.IsUndefined(value) && !goja.IsNull(value) {
 							word := uint32(value.ToInteger())
 							res[i] = byte(word >> uint(24-8*(i%4)))
 						}
@@ -128,15 +141,19 @@ func CreateCryptoJSModule(vm *goja.Runtime) *goja.Object {
 	// Latin1
 	latin1Enc := vm.NewObject()
 	_ = latin1Enc.Set("parse", func(s string) *goja.Object {
-		b := make([]byte, len(s))
-		for i := 0; i < len(s); i++ {
-			b[i] = byte(s[i])
+		b := make([]byte, 0, len(s))
+		for _, r := range s {
+			b = append(b, byte(r))
 		}
 		return createWordArray(b)
 	})
 	_ = latin1Enc.Set("stringify", func(wordArray goja.Value) string {
 		data := getBytesFromValue(wordArray)
-		return string(data)
+		runes := make([]rune, len(data))
+		for i, b := range data {
+			runes[i] = rune(b)
+		}
+		return string(runes)
 	})
 	_ = enc.Set("Latin1", latin1Enc)
 
@@ -239,7 +256,7 @@ func CreateCryptoJSModule(vm *goja.Runtime) *goja.Object {
 		mode := "CBC"
 		padding := "Pkcs7"
 
-		if len(call.Arguments) > 2 && !goja.IsUndefined(call.Arguments[2]) {
+		if len(call.Arguments) > 2 && !goja.IsUndefined(call.Arguments[2]) && !goja.IsNull(call.Arguments[2]) {
 			cfg := call.Arguments[2].ToObject(vm)
 			if saltVal := cfg.Get("salt"); saltVal != nil && !goja.IsUndefined(saltVal) && !goja.IsNull(saltVal) {
 				salt = getBytesFromValue(saltVal)
@@ -283,7 +300,7 @@ func CreateCryptoJSModule(vm *goja.Runtime) *goja.Object {
 			_ = res.Set("salt", createWordArray(salt))
 		}
 		_ = res.Set("toString", func(call goja.FunctionCall) goja.Value {
-			if len(call.Arguments) > 0 && !goja.IsUndefined(call.Arguments[0]) {
+			if len(call.Arguments) > 0 && !goja.IsUndefined(call.Arguments[0]) && !goja.IsNull(call.Arguments[0]) {
 				encObj := call.Arguments[0].ToObject(vm)
 				stringify := encObj.Get("stringify")
 				if fn, ok := goja.AssertFunction(stringify); ok {
@@ -335,7 +352,7 @@ func CreateCryptoJSModule(vm *goja.Runtime) *goja.Object {
 		mode := "CBC"
 		padding := "Pkcs7"
 
-		if len(call.Arguments) > 2 && !goja.IsUndefined(call.Arguments[2]) {
+		if len(call.Arguments) > 2 && !goja.IsUndefined(call.Arguments[2]) && !goja.IsNull(call.Arguments[2]) {
 			cfg := call.Arguments[2].ToObject(vm)
 			if ivVal := cfg.Get("iv"); ivVal != nil && !goja.IsUndefined(ivVal) {
 				ivBytes = getBytesFromValue(ivVal)
@@ -416,7 +433,7 @@ func pkcs7Unpad(data []byte) ([]byte, error) {
 		return nil, fmt.Errorf("empty data")
 	}
 	padding := int(data[length-1])
-	if padding > length || padding == 0 {
+	if padding > length || padding == 0 || padding > aes.BlockSize {
 		return data, nil // Return as is rather than error
 	}
 	for i := length - padding; i < length; i++ {

@@ -72,8 +72,7 @@ func DecodeKRC(encoded string) (raw, timed string, err error) {
 			return "", "", fmt.Errorf("invalid KRC line time")
 		}
 		stamp := fmt.Sprintf("[%02d:%02d.%03d]", start/60000, start/1000%60, start%1000)
-		clean := strings.TrimSpace(krcWordTag.ReplaceAllString(match[3], ""))
-		lx := krcWordTag.ReplaceAllString(match[3], "<$1,$2>")
+		lx, clean := buildKRCLine(match[3])
 		_, parsed := parseWords(lx, start, 0)
 		if len(parsed) > 0 {
 			hasWords = true
@@ -86,5 +85,37 @@ func DecodeKRC(encoded string) (raw, timed string, err error) {
 	if !hasWords {
 		return "", "", fmt.Errorf("KRC contains no usable word timing")
 	}
-	return html.UnescapeString(plain.String()), html.UnescapeString(words.String()), nil
+	return plain.String(), words.String(), nil
+}
+
+func unescapeKRCText(s string) string {
+	s = html.UnescapeString(s)
+	return strings.NewReplacer("\r", " ", "\n", " ").Replace(s)
+}
+
+// buildKRCLine unescapes only lyric text segments so HTML entities cannot
+// inject raw LRC timestamps, LX word tags, or line breaks after parsing.
+func buildKRCLine(body string) (lx, clean string) {
+	matches := krcWordTag.FindAllStringSubmatchIndex(body, -1)
+	if len(matches) == 0 {
+		plain := strings.TrimSpace(unescapeKRCText(body))
+		return plain, plain
+	}
+	var lxBuf, cleanBuf strings.Builder
+	last := 0
+	for _, m := range matches {
+		seg := unescapeKRCText(body[last:m[0]])
+		lxBuf.WriteString(seg)
+		cleanBuf.WriteString(seg)
+		lxBuf.WriteString("<")
+		lxBuf.WriteString(body[m[2]:m[3]])
+		lxBuf.WriteString(",")
+		lxBuf.WriteString(body[m[4]:m[5]])
+		lxBuf.WriteString(">")
+		last = m[1]
+	}
+	tail := unescapeKRCText(body[last:])
+	lxBuf.WriteString(tail)
+	cleanBuf.WriteString(tail)
+	return lxBuf.String(), strings.TrimSpace(cleanBuf.String())
 }

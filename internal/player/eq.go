@@ -132,6 +132,9 @@ func (e *Equalizer) SetSampleRate(rate int) {
 
 // SetGain sets gain for a specific band in dB
 func (e *Equalizer) SetGain(band string, gainDB float64) {
+	if math.IsNaN(gainDB) || math.IsInf(gainDB, 0) {
+		return
+	}
 	if gainDB < -12 {
 		gainDB = -12
 	}
@@ -166,6 +169,9 @@ func (e *Equalizer) Gains() map[string]float64 {
 // SetPreamp sets the gain applied to the signal before the bands, from 0.5
 // to 2.
 func (e *Equalizer) SetPreamp(g float64) {
+	if math.IsNaN(g) || math.IsInf(g, 0) {
+		return
+	}
 	if g < 0.5 {
 		g = 0.5
 	}

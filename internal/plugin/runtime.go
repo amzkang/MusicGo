@@ -113,10 +113,18 @@ func NewInstance(source string, userVars map[string]string) (*Instance, error) {
 func NewInstanceWithStorage(source string, userVars map[string]string, storage polyfill.Storage) (*Instance, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return newInstance(ctx, source, userVars, storage)
+	return newInstance(ctx, source, userVars, storage, true)
 }
 
-func newInstance(ctx context.Context, source string, userVars map[string]string, storage polyfill.Storage) (*Instance, error) {
+// newDiscoveryInstance evaluates a plugin in a network-disabled sandbox with
+// ephemeral in-memory storage purely to inspect its exported metadata.
+func newDiscoveryInstance(source string) (*Instance, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return newInstance(ctx, source, nil, polyfill.NewMemoryStorage(), false)
+}
+
+func newInstance(ctx context.Context, source string, userVars map[string]string, storage polyfill.Storage, allowNetwork bool) (*Instance, error) {
 	vars := make(map[string]string, len(userVars))
 	for key, value := range userVars {
 		vars[key] = value
@@ -143,7 +151,11 @@ func newInstance(ctx context.Context, source string, userVars map[string]string,
 		session.vm = vm
 		close(session.ready)
 		session.guard(func() {
-			polyfill.SetupEnvironmentWithBoundary(vm, loop, userVars, storage, session.guard, session.ctx)
+			if allowNetwork {
+				polyfill.SetupEnvironmentWithBoundary(vm, loop, userVars, storage, session.guard, session.ctx)
+			} else {
+				polyfill.SetupDiscoveryEnvironment(vm, loop, storage, session.guard, session.ctx)
+			}
 			session.protectTimers(vm)
 
 			_ = vm.Set("__rawPluginCode", codeToRun)
@@ -151,6 +163,7 @@ func newInstance(ctx context.Context, source string, userVars map[string]string,
 			var exports = {};
 			var module = { exports: exports };
 			var pluginFn = new Function('require', '__musicfree_require', 'module', 'exports', 'console', 'env', 'process', __rawPluginCode);
+			delete globalThis.__rawPluginCode;
 			pluginFn(require, __musicfree_require, module, exports, console, env, process);
 			(function() {
 				return module.exports.default || module.exports;
@@ -168,22 +181,22 @@ func newInstance(ctx context.Context, source string, userVars map[string]string,
 
 			// Extract metadata
 			meta := PluginMeta{}
-			if p := exportsObj.Get("platform"); p != nil && !goja.IsUndefined(p) {
+			if p := exportsObj.Get("platform"); p != nil && !goja.IsUndefined(p) && !goja.IsNull(p) {
 				meta.Platform = p.String()
 			}
-			if a := exportsObj.Get("author"); a != nil && !goja.IsUndefined(a) {
+			if a := exportsObj.Get("author"); a != nil && !goja.IsUndefined(a) && !goja.IsNull(a) {
 				meta.Author = a.String()
 			}
-			if v := exportsObj.Get("version"); v != nil && !goja.IsUndefined(v) {
+			if v := exportsObj.Get("version"); v != nil && !goja.IsUndefined(v) && !goja.IsNull(v) {
 				meta.Version = v.String()
 			}
-			if av := exportsObj.Get("appVersion"); av != nil && !goja.IsUndefined(av) {
+			if av := exportsObj.Get("appVersion"); av != nil && !goja.IsUndefined(av) && !goja.IsNull(av) {
 				meta.AppVersion = av.String()
 			}
-			if s := exportsObj.Get("srcUrl"); s != nil && !goja.IsUndefined(s) {
+			if s := exportsObj.Get("srcUrl"); s != nil && !goja.IsUndefined(s) && !goja.IsNull(s) {
 				meta.SrcURL = s.String()
 			}
-			if desc := exportsObj.Get("description"); desc != nil && !goja.IsUndefined(desc) {
+			if desc := exportsObj.Get("description"); desc != nil && !goja.IsUndefined(desc) && !goja.IsNull(desc) {
 				meta.Description = desc.String()
 			}
 
@@ -318,7 +331,7 @@ func (inst *Instance) callAsync(ctx context.Context, fnName string, args ...inte
 		}
 		inst.rebuildCancel = cancel
 		inst.mu.Unlock()
-		fresh, err := newInstance(initCtx, inst.rawJS, inst.userVars, inst.storage)
+		fresh, err := newInstance(initCtx, inst.rawJS, inst.userVars, inst.storage, true)
 		cancel()
 		inst.mu.Lock()
 		inst.rebuildCancel = nil
@@ -390,6 +403,11 @@ func (inst *Instance) callAsync(ctx context.Context, fnName string, args ...inte
 				if thenVal != nil && !goja.IsUndefined(thenVal) {
 					if thenFn, ok := goja.AssertFunction(thenVal); ok {
 						onResolve := vm.ToValue(func(call goja.FunctionCall) goja.Value {
+							defer func() {
+								if r := recover(); r != nil {
+									send(resultHolder{err: fmt.Errorf("error resolving %s: %v", fnName, r)})
+								}
+							}()
 							var res interface{}
 							if len(call.Arguments) > 0 {
 								res = call.Arguments[0].Export()
@@ -398,15 +416,20 @@ func (inst *Instance) callAsync(ctx context.Context, fnName string, args ...inte
 							return goja.Undefined()
 						})
 						onReject := vm.ToValue(func(call goja.FunctionCall) goja.Value {
+							defer func() {
+								if r := recover(); r != nil {
+									send(resultHolder{err: fmt.Errorf("promise rejected: %v", r)})
+								}
+							}()
 							var rErr error
 							if len(call.Arguments) > 0 {
 								arg := call.Arguments[0]
 								if obj, ok := arg.(*goja.Object); ok {
 									msg := obj.Get("message")
-									if msg != nil && !goja.IsUndefined(msg) && msg.String() != "" {
+									if msg != nil && !goja.IsUndefined(msg) && !goja.IsNull(msg) && msg.String() != "" {
 										rErr = fmt.Errorf("%s", msg.String())
 									} else {
-										rErr = fmt.Errorf("%s", obj.String())
+										rErr = fmt.Errorf("%v", obj.Export())
 									}
 								} else {
 									rErr = fmt.Errorf("%v", arg.Export())
@@ -417,7 +440,9 @@ func (inst *Instance) callAsync(ctx context.Context, fnName string, args ...inte
 							send(resultHolder{err: rErr})
 							return goja.Undefined()
 						})
-						_, _ = thenFn(obj, onResolve, onReject)
+						if _, thenErr := thenFn(obj, onResolve, onReject); thenErr != nil {
+							send(resultHolder{err: fmt.Errorf("error awaiting %s: %w", fnName, thenErr)})
+						}
 						return
 					}
 				}
@@ -439,7 +464,12 @@ func (inst *Instance) callAsync(ctx context.Context, fnName string, args ...inte
 		return nil, failure
 	case <-session.ctx.Done():
 		session.stop()
-		return nil, fmt.Errorf("plugin execution stopped")
+		select {
+		case failure := <-session.fault:
+			return nil, failure
+		default:
+			return nil, fmt.Errorf("plugin execution stopped")
+		}
 	}
 }
 
@@ -495,6 +525,11 @@ func (inst *Instance) GetMediaSource(ctx context.Context, item MusicItem, qualit
 
 	// If returned a plain string (the audio URL)
 	if urlStr, ok := val.(string); ok {
+		if urlStr != "" {
+			if _, err := polyfill.ValidateExternalURL(urlStr, false); err != nil {
+				return nil, fmt.Errorf("invalid media source URL: %w", err)
+			}
+		}
 		return &MediaSource{URL: urlStr}, nil
 	}
 
@@ -506,6 +541,11 @@ func (inst *Instance) GetMediaSource(ctx context.Context, item MusicItem, qualit
 	var ms MediaSource
 	if err := json.Unmarshal(bytesData, &ms); err != nil {
 		return nil, fmt.Errorf("failed to decode media source: %w", err)
+	}
+	if ms.URL != "" {
+		if _, err := polyfill.ValidateExternalURL(ms.URL, false); err != nil {
+			return nil, fmt.Errorf("invalid media source URL: %w", err)
+		}
 	}
 	return &ms, nil
 }
@@ -595,6 +635,11 @@ func (inst *Instance) GetLoginQR(ctx context.Context) (*LoginQR, error) {
 	}
 	if qr.QRText == "" && qr.QRImageURL == "" {
 		return nil, fmt.Errorf("login QR text and image URL are empty")
+	}
+	if qr.QRImageURL != "" {
+		if _, err := polyfill.ValidateExternalURL(qr.QRImageURL, true); err != nil {
+			return nil, fmt.Errorf("invalid login QR image URL: %w", err)
+		}
 	}
 	return &qr, nil
 }

@@ -1,7 +1,9 @@
 package store
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -96,6 +98,11 @@ type BackupData struct {
 // maxHistory is how many plays the history keeps.
 const maxHistory = 200
 
+type downloadSongKey struct {
+	platform string
+	songID   string
+}
+
 // Store handles persistent SQLite storage.
 //
 // The data a view needs while it draws - the favourites, the history and the
@@ -118,23 +125,36 @@ type Store struct {
 	done           chan struct{}
 	closeOnce      sync.Once
 
-	favorites   []plugin.MusicItem
-	favSet      map[string]bool
-	history     []plugin.MusicItem
-	playlists   []Playlist
-	downloads   []DownloadRecord
-	downloadMap map[string]*DownloadRecord
+	favorites      []plugin.MusicItem
+	favSet         map[string]bool
+	history        []plugin.MusicItem
+	playlists      []Playlist
+	downloads      []DownloadRecord
+	downloadByID   map[string]*DownloadRecord
+	downloadBySong map[downloadSongKey]*DownloadRecord
 
 	// pluginStorage is every plugin's localStorage, kept in memory so plugin
 	// method calls never wait for the disk. Guarded by mu.
 	pluginStorage map[string]map[string]string
 }
 
+// sqliteFileURI turns an already-absolute filesystem path into a SQLite file
+// URI. Windows drive paths (e.g. "C:/...") lack a leading slash; without one,
+// url.URL.String() produces "file://C:/..." and SQLite rejects "C:" as an
+// invalid URI authority.
+func sqliteFileURI(absPath string) string {
+	path := filepath.ToSlash(absPath)
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	return (&url.URL{Scheme: "file", Path: path}).String()
+}
+
 // NewStore initializes the SQLite database at dbPath (or in-memory if ":memory:")
 func NewStore(dbPath string) (*Store, error) {
-	if dbPath != ":memory:" && dbPath != "" {
+	if dbPath != ":memory:" && dbPath != "" && !strings.HasPrefix(dbPath, "file:") {
 		dir := filepath.Dir(dbPath)
-		_ = os.MkdirAll(dir, 0755)
+		_ = os.MkdirAll(dir, 0700)
 	} else if dbPath == "" {
 		dbPath = ":memory:"
 	}
@@ -147,7 +167,7 @@ func NewStore(dbPath string) (*Store, error) {
 		if err != nil {
 			return nil, fmt.Errorf("resolve sqlite path: %w", err)
 		}
-		dsn = (&url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}).String()
+		dsn = sqliteFileURI(abs)
 	}
 	separator := "?"
 	if strings.Contains(dsn, "?") {
@@ -178,13 +198,25 @@ func NewStore(dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("configure sqlite: %w", err)
 	}
 
-	s := &Store{db: db, favSet: make(map[string]bool), downloadMap: make(map[string]*DownloadRecord), validDownloads: make(map[string]bool), stop: make(chan struct{}), done: make(chan struct{})}
+	if filename != "" {
+		_ = os.Chmod(filename, 0600)
+	}
+
+	s := &Store{
+		db:             db,
+		favSet:         make(map[string]bool),
+		downloadByID:   make(map[string]*DownloadRecord),
+		downloadBySong: make(map[downloadSongKey]*DownloadRecord),
+		validDownloads: make(map[string]bool),
+		stop:           make(chan struct{}),
+		done:           make(chan struct{}),
+	}
 	if err := s.initSchema(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("failed to init schema: %w", err)
 	}
 
-	if err := s.migrateIdentity(dbPath); err != nil {
+	if err := s.migrateIdentity(filename); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -296,7 +328,8 @@ func (s *Store) reloadCache() error {
 	if err != nil {
 		return err
 	}
-	if err := s.loadPluginStorageLocked(); err != nil {
+	pluginStorage, err := s.loadPluginStorage()
+	if err != nil {
 		return err
 	}
 	valid := downloadValidity(dls)
@@ -311,6 +344,7 @@ func (s *Store) reloadCache() error {
 	s.playlists = pls
 	s.downloads = dls
 	s.validDownloads = valid
+	s.pluginStorage = pluginStorage
 	s.reindexDownloadsLocked()
 
 	return nil
@@ -448,7 +482,13 @@ func (s *Store) CreatePlaylist(title, cover string) (*Playlist, error) {
 	defer s.writeMu.Unlock()
 
 	now := time.Now().Unix()
-	id := fmt.Sprintf("pl_%d", time.Now().UnixNano())
+	var suffix [8]byte
+	var id string
+	if _, err := rand.Read(suffix[:]); err == nil {
+		id = fmt.Sprintf("pl_%d_%s", time.Now().UnixNano(), hex.EncodeToString(suffix[:]))
+	} else {
+		id = fmt.Sprintf("pl_%d", time.Now().UnixNano())
+	}
 
 	_, err := s.db.Exec("INSERT INTO playlists (id, title, cover, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
 		id, title, cover, now, now)
@@ -513,15 +553,31 @@ func (s *Store) AddSongToPlaylist(playlistID string, song plugin.MusicItem) erro
 		return err
 	}
 
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var exists int
+	if err := tx.QueryRow("SELECT 1 FROM playlists WHERE id = ?", playlistID).Scan(&exists); err != nil {
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("playlist %q not found", playlistID)
+		}
+		return err
+	}
+
 	// Get current max sort_order
 	var maxOrder sql.NullInt64
-	_ = s.db.QueryRow("SELECT MAX(sort_order) FROM playlist_songs WHERE playlist_id = ?", playlistID).Scan(&maxOrder)
+	if err := tx.QueryRow("SELECT MAX(sort_order) FROM playlist_songs WHERE playlist_id = ?", playlistID).Scan(&maxOrder); err != nil {
+		return err
+	}
 	newOrder := int64(0)
 	if maxOrder.Valid {
 		newOrder = maxOrder.Int64 + 1
 	}
 
-	_, err = s.db.Exec(`
+	_, err = tx.Exec(`
 		INSERT INTO playlist_songs (playlist_id, song_key, song_id, song_data, sort_order)
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(playlist_id, song_key) DO UPDATE SET song_data = excluded.song_data
@@ -531,7 +587,10 @@ func (s *Store) AddSongToPlaylist(playlistID string, song plugin.MusicItem) erro
 	}
 
 	now := time.Now().Unix()
-	if _, err = s.db.Exec("UPDATE playlists SET updated_at = ? WHERE id = ?", now, playlistID); err != nil {
+	if _, err = tx.Exec("UPDATE playlists SET updated_at = ? WHERE id = ?", now, playlistID); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
 		return err
 	}
 
@@ -591,10 +650,18 @@ func (s *Store) DeletePlaylist(id string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	if _, err := s.db.Exec("DELETE FROM playlist_songs WHERE playlist_id = ?", id); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
 		return err
 	}
-	if _, err := s.db.Exec("DELETE FROM playlists WHERE id = ?", id); err != nil {
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM playlist_songs WHERE playlist_id = ?", id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM playlists WHERE id = ?", id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -737,13 +804,6 @@ func (s *Store) AddHistory(song plugin.MusicItem) error {
 	return nil
 }
 
-// escapeLike escapes the wildcards of a LIKE pattern, so a title that holds
-// one is matched literally.
-func escapeLike(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(s)
-}
-
 // ListHistory returns playback history
 func (s *Store) ListHistory() ([]plugin.MusicItem, error) {
 	s.mu.RLock()
@@ -789,11 +849,10 @@ func (s *Store) ExportBackup() (*BackupData, error) {
 	}
 
 	return &BackupData{
-		Version:       "0.1.0",
-		Sheets:        pls,
-		Favorites:     favs,
-		History:       hist,
-		PluginStorage: s.pluginStorageAllLocked(),
+		Version:   "0.1.0",
+		Sheets:    pls,
+		Favorites: favs,
+		History:   hist,
 	}, nil
 }
 
@@ -811,7 +870,13 @@ func (s *Store) ImportBackup(data *BackupData) error {
 	defer tx.Rollback()
 	now := time.Now().Unix()
 	for n, sheet := range data.Sheets {
-		id := fmt.Sprintf("pl_%d_%d", time.Now().UnixNano(), n)
+		var suffix [6]byte
+		var id string
+		if _, err := rand.Read(suffix[:]); err == nil {
+			id = fmt.Sprintf("pl_%d_%d_%s", time.Now().UnixNano(), n, hex.EncodeToString(suffix[:]))
+		} else {
+			id = fmt.Sprintf("pl_%d_%d", time.Now().UnixNano(), n)
+		}
 		if _, err = tx.Exec("INSERT INTO playlists(id,title,cover,created_at,updated_at) VALUES(?,?,?,?,?)", id, sheet.Title, sheet.Cover, now, now); err != nil {
 			return err
 		}
@@ -849,13 +914,6 @@ func (s *Store) ImportBackup(data *BackupData) error {
 	}
 	if _, err = tx.Exec("DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT ?)", maxHistory); err != nil {
 		return err
-	}
-	for pluginID, entries := range data.PluginStorage {
-		for key, value := range entries {
-			if _, err = tx.Exec("INSERT INTO plugin_storage(plugin_id,key,value) VALUES(?,?,?) ON CONFLICT(plugin_id,key) DO UPDATE SET value=excluded.value", pluginID, key, value); err != nil {
-				return err
-			}
-		}
 	}
 	if err = tx.Commit(); err != nil {
 		return err
@@ -915,6 +973,14 @@ func (s *Store) SaveDownload(rec DownloadRecord) error {
 		created_at, updated_at
 	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
+		song_id = excluded.song_id,
+		platform = excluded.platform,
+		title = excluded.title,
+		artist = excluded.artist,
+		album = excluded.album,
+		duration = excluded.duration,
+		artwork = excluded.artwork,
+		song_data = excluded.song_data,
 		status = excluded.status,
 		progress = excluded.progress,
 		downloaded_bytes = excluded.downloaded_bytes,
@@ -935,7 +1001,7 @@ func (s *Store) SaveDownload(rec DownloadRecord) error {
 	}
 
 	s.mu.RLock()
-	previous, exists := s.downloadMap[rec.ID]
+	previous, exists := s.downloadByID[rec.ID]
 	unchanged := exists && previous.ID == rec.ID && previous.Status == rec.Status && previous.FilePath == rec.FilePath
 	valid := s.validDownloads[rec.ID]
 	s.mu.RUnlock()
@@ -952,7 +1018,7 @@ func (s *Store) SaveDownload(rec DownloadRecord) error {
 			old := s.downloads[i]
 			s.downloads[i] = rec
 			found = true
-			if old.Platform != rec.Platform || old.SongID != rec.SongID {
+			if old.Platform != rec.Platform || old.SongID != rec.SongID || old.Status != rec.Status || old.FilePath != rec.FilePath {
 				s.reindexDownloadsLocked()
 			}
 			break
@@ -969,7 +1035,7 @@ func (s *Store) SaveDownload(rec DownloadRecord) error {
 func (s *Store) GetDownload(id string) (*DownloadRecord, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rec, ok := s.downloadMap[id]
+	rec, ok := s.downloadByID[id]
 	if !ok || rec == nil {
 		return nil, false
 	}
@@ -982,7 +1048,7 @@ func (s *Store) GetDownload(id string) (*DownloadRecord, bool) {
 func (s *Store) FindDownloadBySong(platform, songID string) (*DownloadRecord, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rec, ok := s.downloadMap[platform+":"+songID]
+	rec, ok := s.downloadBySong[downloadSongKey{platform: platform, songID: songID}]
 	if !ok || rec == nil {
 		return nil, false
 	}
@@ -1030,7 +1096,7 @@ func (s *Store) DeleteDownload(id string) error {
 func (s *Store) DownloadFileAvailability(id, path string) (bool, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rec, ok := s.downloadMap[id]
+	rec, ok := s.downloadByID[id]
 	if !ok || rec.Status != DownloadStatusCompleted || rec.FilePath != path {
 		return false, false
 	}
@@ -1041,7 +1107,7 @@ func (s *Store) DownloadFileAvailability(id, path string) (bool, bool) {
 func (s *Store) IsSongDownloaded(platform, songID string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rec, ok := s.downloadMap[platform+":"+songID]
+	rec, ok := s.downloadBySong[downloadSongKey{platform: platform, songID: songID}]
 	if !ok || rec == nil || rec.Status != DownloadStatusCompleted || rec.FilePath == "" {
 		return false
 	}
@@ -1052,7 +1118,7 @@ func (s *Store) IsSongDownloaded(platform, songID string) bool {
 func (s *Store) GetDownloadedSongPath(platform, songID string) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rec, ok := s.downloadMap[platform+":"+songID]
+	rec, ok := s.downloadBySong[downloadSongKey{platform: platform, songID: songID}]
 	if !ok || rec == nil || rec.Status != DownloadStatusCompleted || rec.FilePath == "" {
 		return ""
 	}

@@ -159,7 +159,7 @@ func (e *Engine) replaceQueue(songs []plugin.MusicItem, index int, play bool) {
 	go cleanup()
 	if play && song != nil {
 		e.playSong(*song, &epoch)
-	} else if song == nil {
+	} else {
 		e.notifyQueueSelection(epoch)
 	}
 }

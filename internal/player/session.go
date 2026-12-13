@@ -57,12 +57,23 @@ func (e *Engine) SessionSnapshot() PlaybackSession {
 // RestoreSession sets memory only. The first explicit Play supplies the saved
 // position with the load request, before playSong resets transient seek state.
 func (e *Engine) RestoreSession(s PlaybackSession) {
-	e.LoadQueue(s.Songs, s.Index)
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.closed {
+		e.mu.Unlock()
 		return
 	}
+	e.queue = make([]QueueEntry, len(s.Songs))
+	for i := range s.Songs {
+		e.queue[i] = e.newQueueEntryLocked(s.Songs[i])
+	}
+	index := s.Index
+	if index < 0 || index >= len(s.Songs) {
+		index = 0
+	}
+	e.queueIndex = index
+	e.nextEntries = nil
+	e.resetQueueTrackingLocked()
+	cleanup := e.resetQueueSelectionLocked()
 	if s.Mode >= ModeSequence && s.Mode <= ModeShuffle {
 		e.mode = s.Mode
 	}
@@ -88,12 +99,17 @@ func (e *Engine) RestoreSession(s PlaybackSession) {
 		e.shuffleCandidate = *s.ShuffleCandidate
 	}
 	seen := make(map[int]bool)
-	for _, index := range s.NextIndices {
-		if index >= 0 && index < len(e.queue) && index != e.queueIndex && !seen[index] {
-			e.nextEntries = append(e.nextEntries, e.queue[index].ID)
-			seen[index] = true
+	for _, idx := range s.NextIndices {
+		if idx >= 0 && idx < len(e.queue) && idx != e.queueIndex && !seen[idx] {
+			e.nextEntries = append(e.nextEntries, e.queue[idx].ID)
+			seen[idx] = true
 		}
 	}
+	epoch := e.playEpoch
+	e.touchQueueLocked()
+	e.mu.Unlock()
+	go cleanup()
+	e.notifyQueueSelection(epoch)
 }
 
 // SessionChanges coalesces changes; one application persistence worker consumes it.

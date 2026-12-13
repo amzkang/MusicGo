@@ -98,11 +98,11 @@ func (sc *pluginStorageScope) Clear() {
 	delete(sc.s.pluginStorage, sc.id)
 }
 
-// loadPluginStorageLocked fills the in-memory plugin storage cache from SQLite.
-func (s *Store) loadPluginStorageLocked() error {
+// loadPluginStorage reads every plugin's persisted storage from SQLite.
+func (s *Store) loadPluginStorage() (map[string]map[string]string, error) {
 	rows, err := s.db.Query("SELECT plugin_id, key, value FROM plugin_storage")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -111,7 +111,7 @@ func (s *Store) loadPluginStorageLocked() error {
 		var pluginID, key string
 		var value sql.NullString
 		if err := rows.Scan(&pluginID, &key, &value); err != nil {
-			return err
+			return nil, err
 		}
 		m := storage[pluginID]
 		if m == nil {
@@ -121,10 +121,9 @@ func (s *Store) loadPluginStorageLocked() error {
 		m[key] = value.String
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	s.pluginStorage = storage
-	return nil
+	return storage, nil
 }
 
 // PluginStorageAll returns a copy of every plugin's stored entries, for

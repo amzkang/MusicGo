@@ -202,8 +202,18 @@ func CreateBigIntModule(vm *goja.Runtime) goja.Value {
 			return vm.ToValue(val.Text(base))
 		})
 		_ = obj.Set("modPow", func(expVal goja.Value, modVal goja.Value) goja.Value {
+			const maxBigIntBits = 16384
 			exp := getBigIntFromVal(expVal)
 			mod := getBigIntFromVal(modVal)
+			if mod.Sign() <= 0 {
+				panic(vm.NewTypeError("modPow modulus must be positive"))
+			}
+			if exp.Sign() < 0 {
+				panic(vm.NewTypeError("modPow exponent must be non-negative"))
+			}
+			if val.BitLen() > maxBigIntBits || exp.BitLen() > maxBigIntBits || mod.BitLen() > maxBigIntBits {
+				panic(vm.NewTypeError("big-integer operand exceeds bit limit"))
+			}
 			res := new(big.Int).Exp(val, exp, mod)
 			return wrapBigInt(res)
 		})
@@ -216,15 +226,28 @@ func CreateBigIntModule(vm *goja.Runtime) goja.Value {
 			return wrapBigInt(res)
 		})
 		_ = obj.Set("multiply", func(otherVal goja.Value) goja.Value {
-			res := new(big.Int).Mul(val, getBigIntFromVal(otherVal))
+			const maxBigIntBits = 16384
+			other := getBigIntFromVal(otherVal)
+			if val.BitLen()+other.BitLen() > maxBigIntBits {
+				panic(vm.NewTypeError("big-integer multiply exceeds bit limit"))
+			}
+			res := new(big.Int).Mul(val, other)
 			return wrapBigInt(res)
 		})
 		_ = obj.Set("divide", func(otherVal goja.Value) goja.Value {
-			res := new(big.Int).Quo(val, getBigIntFromVal(otherVal))
+			divisor := getBigIntFromVal(otherVal)
+			if divisor.Sign() == 0 {
+				panic(vm.NewTypeError("big-integer division by zero"))
+			}
+			res := new(big.Int).Quo(val, divisor)
 			return wrapBigInt(res)
 		})
 		_ = obj.Set("mod", func(otherVal goja.Value) goja.Value {
-			res := new(big.Int).Mod(val, getBigIntFromVal(otherVal))
+			divisor := getBigIntFromVal(otherVal)
+			if divisor.Sign() == 0 {
+				panic(vm.NewTypeError("big-integer modulo by zero"))
+			}
+			res := new(big.Int).Mod(val, divisor)
 			return wrapBigInt(res)
 		})
 		_ = obj.Set("abs", func() goja.Value {
@@ -253,8 +276,12 @@ func CreateBigIntModule(vm *goja.Runtime) goja.Value {
 			base = int(call.Arguments[1].ToInteger())
 		}
 		bi := new(big.Int)
+		const maxBigIntDigits = 8192
 		switch v := raw.(type) {
 		case string:
+			if len(v) > maxBigIntDigits {
+				panic(vm.NewTypeError("big-integer string exceeds length limit"))
+			}
 			bi.SetString(v, base)
 		case int64:
 			bi.SetInt64(v)
@@ -264,6 +291,9 @@ func CreateBigIntModule(vm *goja.Runtime) goja.Value {
 			bi.Set(v)
 		default:
 			str := fmt.Sprint(raw)
+			if len(str) > maxBigIntDigits {
+				panic(vm.NewTypeError("big-integer string exceeds length limit"))
+			}
 			bi.SetString(str, base)
 		}
 		return wrapBigInt(bi)

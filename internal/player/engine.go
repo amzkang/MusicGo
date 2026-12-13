@@ -9,6 +9,8 @@ import (
 	"math/rand"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -242,6 +244,7 @@ func (e *Engine) IsPlaying() bool {
 // ToggleMode advances playback repeat mode
 func (e *Engine) ToggleMode() {
 	defer e.sessionChanged()
+	defer e.playbackChanged()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	defer func() {
@@ -306,6 +309,9 @@ func (e *Engine) Volume() float64 {
 
 // SetVolume sets playback volume (0.0 to 1.0)
 func (e *Engine) SetVolume(v float64) {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return
+	}
 	if v < 0 {
 		v = 0
 	}
@@ -390,6 +396,9 @@ func (e *Engine) Speed() float64 {
 
 // SetSpeed sets the playback speed, from 0.5 to 2.
 func (e *Engine) SetSpeed(s float64) {
+	if math.IsNaN(s) || math.IsInf(s, 0) {
+		return
+	}
 	if s < 0.5 {
 		s = 0.5
 	}
@@ -440,10 +449,13 @@ func (e *Engine) Duration() float64 {
 			return dur
 		}
 	}
+	if fallback > 0 {
+		return fallback
+	}
 	if song != nil && song.Duration > 0 {
 		return song.Duration
 	}
-	return fallback
+	return 0
 }
 
 // LastError returns the most recent error message
@@ -681,10 +693,7 @@ func (e *Engine) loadAndPlay(ctx context.Context, epoch uint64, mediaURL string,
 				return
 			}
 		} else {
-			filePath := mediaURL
-			if strings.HasPrefix(filePath, "file://") {
-				filePath = strings.TrimPrefix(filePath, "file://")
-			}
+			filePath := resolveLocalMediaPath(mediaURL)
 			localFile, err = os.Open(filePath)
 			if err != nil {
 				e.setError(epoch, fmt.Sprintf("打开本地文件失败: %v", err))
@@ -715,7 +724,13 @@ func (e *Engine) loadAndPlay(ctx context.Context, epoch uint64, mediaURL string,
 	e.localFile = localFile
 	e.inputReader = inputReader
 	e.lastError = ""
-	e.durationSec = totalSec
+	if e.durationSec <= 0 {
+		e.durationSec = totalSec
+	}
+	dur := e.durationSec
+	if dur <= 0 {
+		dur = totalSec
+	}
 	level := float64(1)
 	if e.pendingSeek != nil {
 		level = 0
@@ -724,8 +739,8 @@ func (e *Engine) loadAndPlay(ctx context.Context, epoch uint64, mediaURL string,
 	p.SetSpeed(e.speed)
 	if e.pendingSeek != nil {
 		sec := *e.pendingSeek
-		if totalSec > 0 && sec > totalSec {
-			sec = totalSec
+		if dur > 0 && sec > dur {
+			sec = dur
 		}
 		e.seekIssuing.Store(true)
 		e.seekSerial.Add(1)
@@ -842,8 +857,9 @@ func (e *Engine) openDecodedPlayerAtEpoch(r interface {
 // the visualizer.
 type shapedDecoder struct {
 	audio.Decoder
-	eng   *Engine
-	epoch uint64
+	eng             *Engine
+	epoch           uint64
+	clearedPrefetch bool
 	// eq is this decoder's private filter chain (privateSnapshot): mutable
 	// biquad state is only touched by this decoder's goroutine, so a track
 	// switch's overlapping old decode goroutine can never race it.
@@ -871,7 +887,10 @@ func (d *shapedDecoder) Read(buf []float32) (int, error) {
 	n, err := d.Decoder.Read(buf)
 	if err != nil {
 		d.eng.mu.RLock()
-		resource := d.eng.inputResource
+		var resource *AudioResource
+		if d.epoch == d.eng.playEpoch {
+			resource = d.eng.inputResource
+		}
 		d.eng.mu.RUnlock()
 		if resource != nil {
 			if failure := resource.Failure(); failure != nil {
@@ -882,11 +901,14 @@ func (d *shapedDecoder) Read(buf []float32) (int, error) {
 	if n > 0 {
 		channels := d.Decoder.Channels()
 		d.eqApply(buf[:n], channels)
-		d.eng.mu.Lock()
-		if d.epoch == d.eng.playEpoch {
-			d.eng.prefetchedPlay = false
+		if !d.clearedPrefetch {
+			d.clearedPrefetch = true
+			d.eng.mu.Lock()
+			if d.epoch == d.eng.playEpoch {
+				d.eng.prefetchedPlay = false
+			}
+			d.eng.mu.Unlock()
 		}
-		d.eng.mu.Unlock()
 		if time.Now().UnixNano() < d.eng.spectrumUntil.Load() {
 			d.eng.visualizer.ProcessInterleaved(buf[:n], channels)
 		}
@@ -926,10 +948,25 @@ func (d *shapedDecoder) SetPosition(frame int64) error {
 	return err
 }
 
-func closePlaybackResources(p *audio.Player, dec *FFmpegDecoder, stream *HTTPStreamer, file *os.File, cancel context.CancelFunc) {
-	if cancel != nil {
-		cancel()
+func resolveLocalMediaPath(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "file") {
+		return raw
 	}
+	p := u.Path
+	if runtime.GOOS == "windows" {
+		if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+			return `\\` + u.Host + filepath.FromSlash(p)
+		}
+		if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+			p = p[1:]
+		}
+		return filepath.FromSlash(p)
+	}
+	return p
+}
+
+func closePlaybackResources(p *audio.Player, dec *FFmpegDecoder, stream *HTTPStreamer, file *os.File, cancel context.CancelFunc) {
 	if dec != nil {
 		dec.Close()
 	}
@@ -941,6 +978,11 @@ func closePlaybackResources(p *audio.Player, dec *FFmpegDecoder, stream *HTTPStr
 	}
 	if file != nil {
 		file.Close()
+	}
+	// Cancel last so context.AfterFunc cache release callbacks run only after
+	// subprocesses and OS file handles are closed (required on Windows).
+	if cancel != nil {
+		cancel()
 	}
 }
 

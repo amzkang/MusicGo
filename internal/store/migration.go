@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func (s *Store) migrateIdentity(path string) error {
+func (s *Store) migrateIdentity(dbFile string) error {
 	rows, err := s.db.Query("PRAGMA table_info(favorites)")
 	if err != nil {
 		return err
@@ -33,14 +33,14 @@ func (s *Store) migrateIdentity(path string) error {
 	if err != nil || migrated {
 		return err
 	}
-	if path != ":memory:" {
+	if dbFile != "" {
 		// VACUUM INTO produces a consistent snapshot, including WAL contents.
 		var count int
 		if err = s.db.QueryRow("SELECT (SELECT count(*) FROM favorites)+(SELECT count(*) FROM playlist_songs)+(SELECT count(*) FROM history)").Scan(&count); err != nil {
 			return err
 		}
 		if count > 0 {
-			backup := fmt.Sprintf("%s.before-identity-%d.bak", path, time.Now().UnixNano())
+			backup := fmt.Sprintf("%s.before-identity-%d.bak", dbFile, time.Now().UnixNano())
 			if _, err = s.db.Exec("VACUUM INTO ?", backup); err != nil {
 				return fmt.Errorf("backup before migration: %w", err)
 			}
@@ -67,9 +67,9 @@ func (s *Store) migrateIdentity(path string) error {
 		song          plugin.MusicItem
 	}
 	for _, table := range []string{"favorites", "playlist_songs", "history"} {
-		query := "SELECT rowid,'',song_data,created_at FROM favorites"
+		query := "SELECT rowid,'',song_data,created_at FROM favorites ORDER BY created_at DESC, rowid DESC"
 		if table == "playlist_songs" {
-			query = "SELECT rowid,playlist_id,song_data,sort_order FROM playlist_songs"
+			query = "SELECT rowid,playlist_id,song_data,sort_order FROM playlist_songs ORDER BY sort_order ASC, rowid ASC"
 		}
 		if table == "history" {
 			query = "SELECT id,'',song_data,played_at FROM history"
@@ -86,7 +86,6 @@ func (s *Store) migrateIdentity(path string) error {
 				return e
 			}
 			if e = json.Unmarshal([]byte(r.raw), &r.song); e != nil {
-				rows.Close()
 				// 脏行只跳过不中断：迁移失败会让应用永远无法启动，而坏 JSON 行本就不可用。
 				log.Printf("migrate %s row %d: skip corrupt song_data: %v", table, r.id, e)
 				continue
@@ -152,11 +151,24 @@ func downloadValidity(records []DownloadRecord) map[string]bool {
 	return out
 }
 func (s *Store) reindexDownloadsLocked() {
-	s.downloadMap = make(map[string]*DownloadRecord, len(s.downloads)*2)
+	s.downloadByID = make(map[string]*DownloadRecord, len(s.downloads))
+	s.downloadBySong = make(map[downloadSongKey]*DownloadRecord, len(s.downloads))
 	for i := range s.downloads {
 		r := &s.downloads[i]
-		s.downloadMap[r.ID] = r
-		s.downloadMap[r.Platform+":"+r.SongID] = r
+		s.downloadByID[r.ID] = r
+		key := downloadSongKey{platform: r.Platform, songID: r.SongID}
+		existing, ok := s.downloadBySong[key]
+		if !ok {
+			s.downloadBySong[key] = r
+			continue
+		}
+		// s.downloads is newest-first; only let an older record override if it
+		// is a valid completed download while the newer one is not.
+		existingValid := existing.Status == DownloadStatusCompleted && s.validDownloads[existing.ID]
+		candidateValid := r.Status == DownloadStatusCompleted && s.validDownloads[r.ID]
+		if candidateValid && !existingValid {
+			s.downloadBySong[key] = r
+		}
 	}
 }
 func (s *Store) watchDownloadFiles() {
@@ -178,10 +190,17 @@ func (s *Store) watchDownloadFiles() {
 			s.mu.RUnlock()
 			valid := downloadValidity(records)
 			s.mu.Lock()
+			changed := false
 			for _, r := range records {
-				if current, ok := s.downloadMap[r.ID]; ok && current.FilePath == r.FilePath && current.Status == r.Status {
-					s.validDownloads[r.ID] = valid[r.ID]
+				if current, ok := s.downloadByID[r.ID]; ok && current.FilePath == r.FilePath && current.Status == r.Status {
+					if prev, exists := s.validDownloads[r.ID]; !exists || prev != valid[r.ID] {
+						s.validDownloads[r.ID] = valid[r.ID]
+						changed = true
+					}
 				}
+			}
+			if changed {
+				s.reindexDownloadsLocked()
 			}
 			s.mu.Unlock()
 		}

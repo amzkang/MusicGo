@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -14,13 +15,28 @@ func (m MusicItem) Key() SongKey {
 	var parts []string
 	if m.Platform == "local" && m.URL != "" {
 		path := m.URL
-		if u, err := url.Parse(path); err == nil && u.Scheme == "file" {
-			path = u.Path
+		if u, err := url.Parse(path); err == nil && strings.EqualFold(u.Scheme, "file") {
+			p := u.Path
+			if runtime.GOOS == "windows" {
+				if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+					p = `\\` + u.Host + filepath.FromSlash(p)
+				} else {
+					if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+						p = p[1:]
+					}
+					p = filepath.FromSlash(p)
+				}
+			}
+			path = p
 		}
 		if abs, err := filepath.Abs(path); err == nil {
 			path = abs
 		}
-		parts = []string{"local", filepath.Clean(path)}
+		cleaned := filepath.Clean(path)
+		if runtime.GOOS == "windows" {
+			cleaned = strings.ToLower(cleaned)
+		}
+		parts = []string{"local", cleaned}
 	} else if m.ID != "" {
 		parts = []string{"id", m.Platform, m.ID}
 	} else {

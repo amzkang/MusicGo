@@ -142,12 +142,32 @@ func CreateCheerioModule(vm *goja.Runtime) *goja.Object {
 			})
 
 			_ = obj.Set("slice", func(call goja.FunctionCall) goja.Value {
-				start, end := 0, s.Length()
-				if len(call.Arguments) > 0 {
+				length := s.Length()
+				start, end := 0, length
+				if len(call.Arguments) > 0 && !goja.IsUndefined(call.Arguments[0]) {
 					start = int(call.Arguments[0].ToInteger())
+					if start < 0 {
+						start = length + start
+					}
+					if start < 0 {
+						start = 0
+					} else if start > length {
+						start = length
+					}
 				}
-				if len(call.Arguments) > 1 {
+				if len(call.Arguments) > 1 && !goja.IsUndefined(call.Arguments[1]) {
 					end = int(call.Arguments[1].ToInteger())
+					if end < 0 {
+						end = length + end
+					}
+					if end < 0 {
+						end = 0
+					} else if end > length {
+						end = length
+					}
+				}
+				if start >= end {
+					return wrapSelection(s.Slice(0, 0))
 				}
 				return wrapSelection(s.Slice(start, end))
 			})
@@ -236,16 +256,26 @@ func CreateCheerioModule(vm *goja.Runtime) *goja.Object {
 				arg := call.Arguments[0]
 				if fn, ok := goja.AssertFunction(arg); ok {
 					var nodes []*goquery.Selection
-					s.Each(func(i int, single *goquery.Selection) {
+					var callErr error
+					s.EachWithBreak(func(i int, single *goquery.Selection) bool {
 						// Cheerio gives the index first, and the element
 						// second, as the plugins expect.
-						v, err := fn(nil, vm.ToValue(i), wrapSelection(single))
-						if err == nil && v.ToBoolean() {
+						elem := wrapSelection(single)
+						v, err := fn(elem, vm.ToValue(i), elem)
+						if err != nil {
+							callErr = err
+							return false
+						}
+						if v != nil && v.ToBoolean() {
 							nodes = append(nodes, single)
 						}
+						return true
 					})
+					if callErr != nil {
+						panic(callErr)
+					}
 					if len(nodes) == 0 {
-						return wrapSelection(doc.Find("__empty__"))
+						return wrapSelection(s.Slice(0, 0))
 					}
 					combined := nodes[0]
 					for i := 1; i < len(nodes); i++ {
@@ -264,9 +294,24 @@ func CreateCheerioModule(vm *goja.Runtime) *goja.Object {
 				if !ok {
 					return obj
 				}
-				s.Each(func(i int, single *goquery.Selection) {
-					_, _ = fn(nil, vm.ToValue(i), wrapSelection(single))
+				var callErr error
+				s.EachWithBreak(func(i int, single *goquery.Selection) bool {
+					elem := wrapSelection(single)
+					res, err := fn(elem, vm.ToValue(i), elem)
+					if err != nil {
+						callErr = err
+						return false
+					}
+					if res != nil && !goja.IsUndefined(res) && !goja.IsNull(res) {
+						if b, isBool := res.Export().(bool); isBool && !b {
+							return false
+						}
+					}
+					return true
 				})
+				if callErr != nil {
+					panic(callErr)
+				}
 				return obj
 			})
 
@@ -281,12 +326,22 @@ func CreateCheerioModule(vm *goja.Runtime) *goja.Object {
 				// The result is an array, as cheerio gives one, so that the
 				// plugin may hand it back and it stays a list of items.
 				var items []goja.Value
-				s.Each(func(i int, single *goquery.Selection) {
-					res, err := fn(nil, vm.ToValue(i), wrapSelection(single))
-					if err == nil && !goja.IsNull(res) && !goja.IsUndefined(res) {
+				var callErr error
+				s.EachWithBreak(func(i int, single *goquery.Selection) bool {
+					elem := wrapSelection(single)
+					res, err := fn(elem, vm.ToValue(i), elem)
+					if err != nil {
+						callErr = err
+						return false
+					}
+					if !goja.IsNull(res) && !goja.IsUndefined(res) {
 						items = append(items, res)
 					}
+					return true
 				})
+				if callErr != nil {
+					panic(callErr)
+				}
 				results := vm.NewArray()
 				for i, item := range items {
 					_ = results.Set(strconv.Itoa(i), item)

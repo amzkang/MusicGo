@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,19 +41,22 @@ func (b *limitedStderr) String() string {
 }
 
 type ffmpegProcess struct {
-	cmd    *exec.Cmd
-	out    *os.File
-	done   chan struct{}
-	err    error
-	stderr *limitedStderr
+	cmd       *exec.Cmd
+	out       *os.File
+	done      chan struct{}
+	err       error
+	stderr    *limitedStderr
+	closeOnce sync.Once
 }
 
 func (p *ffmpegProcess) close() {
-	p.out.Close()
-	if p.cmd.Process != nil {
-		_ = p.cmd.Process.Kill()
-	}
-	<-p.done
+	p.closeOnce.Do(func() {
+		_ = p.out.Close()
+		if p.cmd.Process != nil {
+			_ = p.cmd.Process.Kill()
+		}
+		<-p.done
+	})
 }
 
 type FFmpegDecoder struct {
@@ -64,6 +69,7 @@ type FFmpegDecoder struct {
 	curFrame             int64
 	process              *ffmpegProcess
 	pending              []byte
+	atEOF                bool
 	closed               bool
 	gen                  uint64
 }
@@ -94,6 +100,16 @@ func headerString(headers map[string]string) string {
 	}
 	return b.String()
 }
+func safeFFmpegInput(raw string) string {
+	if isRemoteURL(raw) || strings.HasPrefix(raw, "file:") || !strings.HasPrefix(raw, "-") {
+		return raw
+	}
+	if abs, err := filepath.Abs(raw); err == nil {
+		return abs
+	}
+	return "./" + raw
+}
+
 func (d *FFmpegDecoder) startAt(sec float64) error {
 	d.mu.Lock()
 	if d.closed {
@@ -105,6 +121,7 @@ func (d *FFmpegDecoder) startAt(sec float64) error {
 	old := d.process
 	d.process = nil
 	d.pending = nil
+	d.atEOF = false
 	d.mu.Unlock()
 	if old != nil {
 		old.close()
@@ -119,8 +136,9 @@ func (d *FFmpegDecoder) startAt(sec float64) error {
 	if sec > 0 {
 		args = append(args, "-ss", fmt.Sprintf("%.3f", sec))
 	}
-	args = append(args, "-i", d.mediaURL, "-f", "f32le", "-ac", "2", "-ar", "44100", "-loglevel", "error", "pipe:1")
+	args = append(args, "-i", safeFFmpegInput(d.mediaURL), "-f", "f32le", "-ac", "2", "-ar", "44100", "-loglevel", "error", "pipe:1")
 	cmd := exec.CommandContext(d.ctx, "ffmpeg", args...)
+	hideWindow(cmd)
 	cmd.WaitDelay = 250 * time.Millisecond
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -145,6 +163,13 @@ func (d *FFmpegDecoder) startAt(sec float64) error {
 	}
 	d.process = process
 	d.mu.Unlock()
+	detachProcess := func() {
+		d.mu.Lock()
+		if d.process == process {
+			d.process = nil
+		}
+		d.mu.Unlock()
+	}
 	// Confirm at least one stereo frame and keep it for the first decoder read.
 	first := make([]byte, 8)
 	ready := make(chan error, 1)
@@ -154,21 +179,42 @@ func (d *FFmpegDecoder) startAt(sec float64) error {
 	select {
 	case err = <-ready:
 		if err != nil {
+			detachProcess()
+			if sec > 0 && errors.Is(err, io.EOF) {
+				_ = reader.Close()
+				<-process.done
+				if process.err == nil {
+					d.mu.Lock()
+					defer d.mu.Unlock()
+					if d.closed || gen != d.gen {
+						return context.Canceled
+					}
+					d.atEOF = true
+					d.curFrame = int64(sec * float64(d.sampleRate))
+					return nil
+				}
+			}
 			process.close()
 			return fmt.Errorf("ffmpeg produced no PCM: %v: %s", err, stderr.String())
 		}
 	case <-d.ctx.Done():
-		d.Close()
+		detachProcess()
+		process.close()
 		<-ready
 		return d.ctx.Err()
 	case <-timer.C:
-		d.Close()
+		detachProcess()
+		process.close()
 		<-ready
 		return fmt.Errorf("ffmpeg PCM initialization timed out")
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed || gen != d.gen {
+		if d.process == process {
+			d.process = nil
+		}
+		go process.close()
 		return context.Canceled
 	}
 	d.pending = first
@@ -221,11 +267,11 @@ func (d *FFmpegDecoder) Read(dst []float32) (int, error) {
 	raw := make([]byte, len(dst)*4)
 	for attempt := 0; attempt < 16; attempt++ {
 		d.mu.Lock()
-		p, gen, closed := d.process, d.gen, d.closed
+		p, gen, closed, atEOF := d.process, d.gen, d.closed, d.atEOF
 		prefix := d.pending
 		d.pending = nil
 		d.mu.Unlock()
-		if closed {
+		if closed || atEOF {
 			return 0, io.EOF
 		}
 		if p == nil {
@@ -256,6 +302,16 @@ func (d *FFmpegDecoder) Read(dst []float32) (int, error) {
 		d.mu.Unlock()
 		if err != nil && count == 0 {
 			<-p.done
+			d.mu.Lock()
+			stale = d.gen != gen
+			closed = d.closed
+			d.mu.Unlock()
+			if stale {
+				return 0, errReadInterrupted
+			}
+			if closed {
+				return 0, io.EOF
+			}
 			if p.err != nil {
 				return 0, fmt.Errorf("ffmpeg decode failed: %w: %s", p.err, p.stderr.String())
 			}
@@ -303,13 +359,14 @@ func ProbeDurationContext(parent context.Context, mediaURL string, headers map[s
 		"-v", "quiet",
 		"-print_format", "json",
 		"-show_format",
-		"-i", mediaURL,
+		"-i", safeFFmpegInput(mediaURL),
 	)
 
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "ffprobe", args...)
+	hideWindow(cmd)
 	cmd.WaitDelay = 250 * time.Millisecond
 	out, err := cmd.Output()
 	if err != nil {

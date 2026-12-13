@@ -12,6 +12,7 @@ import (
 // HotkeyManager handles media actions and tray menu integration
 type HotkeyManager struct {
 	mu           sync.Mutex
+	opMu         sync.Mutex
 	eng          *player.Engine
 	tray         *mygo.Tray
 	onToggleWin  func()
@@ -19,6 +20,7 @@ type HotkeyManager struct {
 	registered   []string
 	lastErr      error
 	enabled      bool
+	gen          uint64
 }
 
 // NewHotkeyManager creates a hotkey and system tray manager
@@ -99,7 +101,9 @@ func (hm *HotkeyManager) SetupTray(iconBytes []byte) error {
 	if err != nil {
 		return err
 	}
+	hm.mu.Lock()
 	hm.tray = tray
+	hm.mu.Unlock()
 	return nil
 }
 
@@ -111,6 +115,14 @@ func (hm *HotkeyManager) SetupTray(iconBytes []byte) error {
 // so an application that binds them on every start makes the desktop ask
 // again and again.
 func (hm *HotkeyManager) SetupHotkeys(cfg store.HotkeyConfig) error {
+	hm.opMu.Lock()
+	defer hm.opMu.Unlock()
+
+	hm.mu.Lock()
+	hm.gen++
+	myGen := hm.gen
+	hm.mu.Unlock()
+
 	bindings := []struct {
 		acc string
 		fn  func()
@@ -124,11 +136,26 @@ func (hm *HotkeyManager) SetupHotkeys(cfg store.HotkeyConfig) error {
 
 	var firstErr error
 	var bound []string
+	var active []string
+	seen := make(map[string]bool)
 	for _, b := range bindings {
-		if b.acc == "" {
+		if b.acc == "" || seen[b.acc] {
 			continue
 		}
+		seen[b.acc] = true
+
+		hm.mu.Lock()
+		stale := hm.gen != myGen
+		hm.mu.Unlock()
+		if stale {
+			for _, acc := range bound {
+				mygo.GlobalShortcut.Unregister(acc)
+			}
+			return nil
+		}
+
 		if mygo.GlobalShortcut.IsRegistered(b.acc) {
+			active = append(active, b.acc)
 			continue
 		}
 		// Register waits for the main thread, which draws the interface
@@ -140,10 +167,27 @@ func (hm *HotkeyManager) SetupHotkeys(cfg store.HotkeyConfig) error {
 			continue
 		}
 		bound = append(bound, b.acc)
+		active = append(active, b.acc)
 	}
 
 	hm.mu.Lock()
-	hm.registered = append(hm.registered, bound...)
+	if hm.gen != myGen {
+		hm.mu.Unlock()
+		for _, acc := range bound {
+			mygo.GlobalShortcut.Unregister(acc)
+		}
+		return nil
+	}
+	existing := make(map[string]bool, len(hm.registered))
+	for _, acc := range hm.registered {
+		existing[acc] = true
+	}
+	for _, acc := range active {
+		if !existing[acc] {
+			hm.registered = append(hm.registered, acc)
+			existing[acc] = true
+		}
+	}
 	hm.enabled = true
 	hm.lastErr = firstErr
 	hm.mu.Unlock()
@@ -167,6 +211,7 @@ func (hm *HotkeyManager) Enable(cfg store.HotkeyConfig) error {
 // stops asking for them and they no longer reach the player.
 func (hm *HotkeyManager) Disable() {
 	hm.mu.Lock()
+	hm.gen++
 	accs := hm.registered
 	hm.registered = nil
 	hm.enabled = false

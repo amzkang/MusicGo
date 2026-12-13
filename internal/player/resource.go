@@ -271,8 +271,14 @@ func (v *resourceReader) Read(p []byte) (int, error) {
 			return 0, err
 		}
 		if readCtx.Err() != nil {
+			v.mu.Lock()
+			v.interrupted = false
+			v.mu.Unlock()
 			return 0, errReadInterrupted
 		}
+		v.mu.Lock()
+		pos := v.pos
+		v.mu.Unlock()
 		r := v.r
 		r.mu.Lock()
 		if r.closed {
@@ -283,11 +289,18 @@ func (v *resourceReader) Read(p []byte) (int, error) {
 			r.mu.Unlock()
 			return 0, errCacheBypass
 		}
-		if v.pos < r.n {
-			count := min(int64(len(p)), r.n-v.pos)
-			n, err := r.file.ReadAt(p[:int(count)], v.pos)
-			v.pos += int64(n)
+		if pos < r.n {
+			count := min(int64(len(p)), r.n-pos)
+			n, err := r.file.ReadAt(p[:int(count)], pos)
 			r.mu.Unlock()
+			v.mu.Lock()
+			v.pos = pos + int64(n)
+			staleRemote := v.remote
+			v.remote = nil
+			v.mu.Unlock()
+			if staleRemote != nil {
+				_ = staleRemote.Close()
+			}
 			return n, err
 		}
 		if r.done && r.err != nil {
@@ -295,11 +308,11 @@ func (v *resourceReader) Read(p []byte) (int, error) {
 			r.mu.Unlock()
 			return 0, err
 		}
-		if r.done || r.size >= 0 && v.pos >= r.size {
+		if r.done || r.size >= 0 && pos >= r.size {
 			r.mu.Unlock()
 			return 0, io.EOF
 		}
-		if v.pos > r.n {
+		if pos > r.n {
 			r.mu.Unlock()
 			v.mu.Lock()
 			remote := v.remote
@@ -319,14 +332,19 @@ func (v *resourceReader) Read(p []byte) (int, error) {
 				v.remote = remote
 				v.mu.Unlock()
 			}
-			if _, err := remote.Seek(v.pos, io.SeekStart); err != nil {
+			if _, err := remote.Seek(pos, io.SeekStart); err != nil {
 				return 0, err
 			}
 			gen := remote.readGeneration()
 			stop := context.AfterFunc(readCtx, func() { remote.interruptRead(gen) })
 			n, err := remote.Read(p)
 			stop()
-			v.pos += int64(n)
+			v.mu.Lock()
+			v.pos = pos + int64(n)
+			if errors.Is(err, errReadInterrupted) {
+				v.interrupted = false
+			}
+			v.mu.Unlock()
 			return n, err
 		}
 		changed := r.changed
@@ -337,16 +355,22 @@ func (v *resourceReader) Read(p []byte) (int, error) {
 			if v.ctx.Err() != nil {
 				return 0, v.ctx.Err()
 			}
+			v.mu.Lock()
+			v.interrupted = false
+			v.mu.Unlock()
 			return 0, errReadInterrupted
 		}
 	}
 }
 func (v *resourceReader) Seek(offset int64, whence int) (int64, error) {
+	v.mu.Lock()
+	curPos := v.pos
+	v.mu.Unlock()
 	pos := offset
 	switch whence {
 	case io.SeekStart:
 	case io.SeekCurrent:
-		pos += v.pos
+		pos += curPos
 	case io.SeekEnd:
 		v.r.mu.Lock()
 		size := v.r.size
@@ -366,11 +390,11 @@ func (v *resourceReader) Seek(offset int64, whence int) (int64, error) {
 	v.remote = nil
 	v.generation++
 	v.interrupted = false
+	v.pos = pos
 	v.mu.Unlock()
 	if remote != nil {
 		_ = remote.Close()
 	}
-	v.pos = pos
 	return pos, nil
 }
 func (v *resourceReader) Close() error {
@@ -395,8 +419,8 @@ func (r *AudioResource) serve(w http.ResponseWriter, q *http.Request) {
 	r.mu.Unlock()
 	start, end := int64(0), size-1
 	partial := false
-	if value := q.Header.Get("Range"); value != "" && !(size < 0 && value == "bytes=0-") {
-		valid := strings.HasPrefix(value, "bytes=") && !strings.Contains(value, ",") && size >= 0
+	if value := q.Header.Get("Range"); value != "" && size >= 0 {
+		valid := strings.HasPrefix(value, "bytes=") && !strings.Contains(value, ",")
 		if valid {
 			parts := strings.SplitN(strings.TrimPrefix(value, "bytes="), "-", 2)
 			valid = len(parts) == 2

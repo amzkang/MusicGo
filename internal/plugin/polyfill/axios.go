@@ -1,6 +1,7 @@
 package polyfill
 
 import (
+	"bufio"
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
@@ -23,16 +24,214 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
+const (
+	defaultAxiosMaxContentBytes = 16 << 20
+	hardAxiosMaxContentBytes    = 32 << 20
+	maxAxiosInFlightPerVM       = 32
+)
+
+var safeAxiosTransport = NewSafeTransport()
+
 var defaultHTTPClient = &http.Client{
-	Timeout: 30 * time.Second,
+	Timeout:       30 * time.Second,
+	Transport:     safeAxiosTransport,
+	CheckRedirect: SafeCheckRedirect(-1, false),
 }
 
 // CreateAxiosModule creates the 'axios' module bound to an EventLoop
 func CreateAxiosModule(vm *goja.Runtime, loop *eventloop.EventLoop, contexts ...context.Context) goja.Value {
-	return createAxiosModule(vm, loop, nil, contexts...)
+	return createAxiosModule(vm, loop, nil, true, contexts...)
 }
 
-func createAxiosModule(vm *goja.Runtime, loop *eventloop.EventLoop, boundary func(func()), contexts ...context.Context) goja.Value {
+type preparedAxiosRequest struct {
+	reqURL           string
+	method           string
+	headers          http.Header
+	body             []byte
+	timeout          time.Duration
+	withCredentials  bool
+	redirectLimit    int
+	redirectLimitSet bool
+	contentLimit     int64
+	responseType     string
+	responseEncoding string
+	safeConfig       map[string]interface{}
+}
+
+func parseAxiosInt64(v interface{}) (int64, bool) {
+	switch x := v.(type) {
+	case int64:
+		return x, true
+	case int:
+		return int64(x), true
+	case int32:
+		return int64(x), true
+	case float64:
+		return int64(x), true
+	case float32:
+		return int64(x), true
+	case string:
+		n, err := strconv.ParseInt(strings.TrimSpace(x), 10, 64)
+		if err == nil {
+			return n, true
+		}
+		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		if err == nil {
+			return int64(f), true
+		}
+	}
+	return 0, false
+}
+
+func formatAxiosScalar(v interface{}) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case int:
+		return strconv.Itoa(x)
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case bool:
+		return strconv.FormatBool(x)
+	default:
+		return fmt.Sprint(x)
+	}
+}
+
+func prepareAxiosRequest(reqCfg map[string]interface{}) (*preparedAxiosRequest, error) {
+	reqURL, _ := reqCfg["url"].(string)
+	if base, ok := reqCfg["baseURL"].(string); ok && base != "" {
+		if parsed, e := url.Parse(reqURL); e == nil && !parsed.IsAbs() && parsed.Host == "" {
+			if reqURL == "" {
+				reqURL = base
+			} else {
+				reqURL = strings.TrimRight(base, "/") + "/" + strings.TrimLeft(reqURL, "/")
+			}
+		}
+	}
+	method, _ := reqCfg["method"].(string)
+	if method == "" {
+		method = "GET"
+	}
+	method = strings.ToUpper(method)
+
+	if paramsVal, ok := reqCfg["params"]; ok && paramsVal != nil {
+		parsedURL, err := url.Parse(reqURL)
+		if err == nil {
+			q := parsedURL.Query()
+			switch p := paramsVal.(type) {
+			case map[string]interface{}:
+				for k, v := range p {
+					if v != nil {
+						q.Set(k, formatAxiosScalar(v))
+					}
+				}
+			case string:
+				extraVals, _ := url.ParseQuery(p)
+				for k, v := range extraVals {
+					for _, subV := range v {
+						q.Add(k, subV)
+					}
+				}
+			}
+			parsedURL.RawQuery = q.Encode()
+			reqURL = parsedURL.String()
+		}
+	}
+
+	if _, err := ValidateExternalURL(reqURL, false); err != nil {
+		return nil, err
+	}
+
+	var body []byte
+	var isJSON bool
+	if dataVal, ok := reqCfg["data"]; ok && dataVal != nil {
+		switch d := dataVal.(type) {
+		case string:
+			body = []byte(d)
+		case []byte:
+			body = append([]byte(nil), d...)
+		default:
+			jsonBytes, err := json.Marshal(d)
+			if err != nil {
+				return nil, fmt.Errorf("encode request data: %w", err)
+			}
+			body = jsonBytes
+			isJSON = true
+		}
+	}
+
+	headers := make(http.Header)
+	headers.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36")
+	if isJSON {
+		headers.Set("Content-Type", "application/json;charset=utf-8")
+	}
+	if headersVal, ok := reqCfg["headers"]; ok && headersVal != nil {
+		if hMap, ok := headersVal.(map[string]interface{}); ok {
+			for k, v := range hMap {
+				if v != nil {
+					headers.Set(k, formatAxiosScalar(v))
+				}
+			}
+		}
+	}
+
+	var timeout time.Duration
+	if timeoutVal, ok := reqCfg["timeout"]; ok && timeoutVal != nil {
+		if ms, ok := parseAxiosInt64(timeoutVal); ok && ms > 0 {
+			timeout = time.Duration(ms) * time.Millisecond
+		}
+	}
+	withCredentials, _ := reqCfg["withCredentials"].(bool)
+	redirectLimit := -1
+	redirectLimitSet := false
+	if rawLimit, ok := reqCfg["maxRedirects"]; ok && rawLimit != nil {
+		if n, parsed := parseAxiosInt64(rawLimit); parsed && n >= 0 {
+			redirectLimit = int(n)
+			redirectLimitSet = true
+		}
+	}
+
+	contentLimit := int64(defaultAxiosMaxContentBytes)
+	if value, ok := reqCfg["maxContentLength"]; ok && value != nil {
+		if n, parsed := parseAxiosInt64(value); parsed && n > 0 {
+			if n > hardAxiosMaxContentBytes {
+				n = hardAxiosMaxContentBytes
+			}
+			contentLimit = n
+		}
+	}
+
+	responseType, _ := reqCfg["responseType"].(string)
+	responseEncoding, _ := reqCfg["responseEncoding"].(string)
+
+	// Build a detached config snapshot for JS callbacks so no Go map is ever
+	// shared between the event loop thread and background HTTP goroutines.
+	safeConfig := map[string]interface{}{
+		"url":          reqURL,
+		"method":       method,
+		"responseType": responseType,
+	}
+
+	return &preparedAxiosRequest{
+		reqURL:           reqURL,
+		method:           method,
+		headers:          headers,
+		body:             body,
+		timeout:          timeout,
+		withCredentials:  withCredentials,
+		redirectLimit:    redirectLimit,
+		redirectLimitSet: redirectLimitSet,
+		contentLimit:     contentLimit,
+		responseType:     responseType,
+		responseEncoding: responseEncoding,
+		safeConfig:       safeConfig,
+	}, nil
+}
+
+func createAxiosModule(vm *goja.Runtime, loop *eventloop.EventLoop, boundary func(func()), allowNetwork bool, contexts ...context.Context) goja.Value {
 	runOnLoop := func(fn func(*goja.Runtime)) {
 		loop.RunOnLoop(func(vm *goja.Runtime) {
 			if boundary != nil {
@@ -46,126 +245,54 @@ func createAxiosModule(vm *goja.Runtime, loop *eventloop.EventLoop, boundary fun
 	if len(contexts) > 0 {
 		ctx = contexts[0]
 	}
+	sem := make(chan struct{}, maxAxiosInFlightPerVM)
 	var makeAxios func(defaults map[string]interface{}) goja.Value
 
 	executeRequest := func(reqCfg map[string]interface{}, jar http.CookieJar, resolve, reject func(interface{}) error) {
+		if !allowNetwork {
+			_ = reject(vm.NewGoError(fmt.Errorf("network access is disabled during plugin metadata discovery")))
+			return
+		}
+		prepared, err := prepareAxiosRequest(reqCfg)
+		if err != nil {
+			_ = reject(vm.NewGoError(err))
+			return
+		}
+		select {
+		case sem <- struct{}{}:
+		default:
+			_ = reject(vm.NewGoError(fmt.Errorf("too many concurrent HTTP requests")))
+			return
+		}
 		go func() {
-			reqURL, _ := reqCfg["url"].(string)
-			if base, ok := reqCfg["baseURL"].(string); ok && base != "" {
-				if parsed, e := url.Parse(reqURL); e == nil && !parsed.IsAbs() && parsed.Host == "" {
-					reqURL = strings.TrimRight(base, "/") + "/" + strings.TrimLeft(reqURL, "/")
-				}
-			}
-			method, _ := reqCfg["method"].(string)
-			if method == "" {
-				method = "GET"
-			}
-			method = strings.ToUpper(method)
+			defer func() { <-sem }()
 
-			// Handle params
-			if paramsVal, ok := reqCfg["params"]; ok && paramsVal != nil {
-				parsedURL, err := url.Parse(reqURL)
-				if err == nil {
-					q := parsedURL.Query()
-					switch p := paramsVal.(type) {
-					case map[string]interface{}:
-						for k, v := range p {
-							if v != nil {
-								q.Set(k, fmt.Sprint(v))
-							}
-						}
-					case string:
-						extraVals, _ := url.ParseQuery(p)
-						for k, v := range extraVals {
-							for _, subV := range v {
-								q.Add(k, subV)
-							}
-						}
-					}
-					parsedURL.RawQuery = q.Encode()
-					reqURL = parsedURL.String()
-				}
-			}
-
-			// Handle body
 			var bodyReader io.Reader
-			var isJSON bool
-			if dataVal, ok := reqCfg["data"]; ok && dataVal != nil {
-				switch d := dataVal.(type) {
-				case string:
-					bodyReader = strings.NewReader(d)
-				case []byte:
-					bodyReader = bytes.NewReader(d)
-				default:
-					jsonBytes, err := json.Marshal(d)
-					if err == nil {
-						bodyReader = bytes.NewReader(jsonBytes)
-						isJSON = true
-					}
-				}
+			if prepared.body != nil {
+				bodyReader = bytes.NewReader(prepared.body)
 			}
-
-			httpReq, err := http.NewRequestWithContext(ctx, method, reqURL, bodyReader)
+			httpReq, err := http.NewRequestWithContext(ctx, prepared.method, prepared.reqURL, bodyReader)
 			if err != nil {
 				runOnLoop(func(v *goja.Runtime) {
 					reject(v.NewGoError(err))
 				})
 				return
 			}
-
-			// Default User-Agent
-			httpReq.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36")
-			if isJSON {
-				httpReq.Header.Set("Content-Type", "application/json;charset=utf-8")
-			}
-
-			// Custom headers
-			if headersVal, ok := reqCfg["headers"]; ok && headersVal != nil {
-				if hMap, ok := headersVal.(map[string]interface{}); ok {
-					for k, v := range hMap {
-						if v != nil {
-							httpReq.Header.Set(k, fmt.Sprint(v))
-						}
-					}
-				}
-			}
+			httpReq.Header = prepared.headers.Clone()
 
 			client := defaultHTTPClient
-			if timeoutVal, ok := reqCfg["timeout"]; ok && timeoutVal != nil {
-				var ms int64
-				switch tv := timeoutVal.(type) {
-				case int64:
-					ms = tv
-				case float64:
-					ms = int64(tv)
-				case int:
-					ms = int64(tv)
+			if prepared.timeout > 0 || prepared.withCredentials || prepared.redirectLimitSet {
+				copied := *defaultHTTPClient
+				if prepared.timeout > 0 {
+					copied.Timeout = prepared.timeout
 				}
-				if ms > 0 {
-					client = &http.Client{
-						Timeout: time.Duration(ms) * time.Millisecond,
-					}
+				if prepared.withCredentials {
+					copied.Jar = jar
 				}
-			}
-			withCredentials, _ := reqCfg["withCredentials"].(bool)
-			redirectLimit, limitSet := reqCfg["maxRedirects"]
-			if withCredentials || limitSet {
-				copy := *client
-				if withCredentials {
-					copy.Jar = jar
+				if prepared.redirectLimitSet {
+					copied.CheckRedirect = SafeCheckRedirect(prepared.redirectLimit, false)
 				}
-				if limitSet {
-					limit, err := strconv.Atoi(fmt.Sprint(redirectLimit))
-					if err == nil && limit >= 0 {
-						copy.CheckRedirect = func(_ *http.Request, via []*http.Request) error {
-							if len(via) > limit {
-								return http.ErrUseLastResponse
-							}
-							return nil
-						}
-					}
-				}
-				client = &copy
+				client = &copied
 			}
 
 			resp, err := client.Do(httpReq)
@@ -186,21 +313,28 @@ func createAxiosModule(vm *goja.Runtime, loop *eventloop.EventLoop, boundary fun
 					reader = gz
 				}
 			} else if strings.Contains(encoding, "deflate") {
-				if zr, err := zlib.NewReader(resp.Body); err == nil {
-					defer zr.Close()
-					reader = zr
+				br := bufio.NewReader(resp.Body)
+				peek, _ := br.Peek(6)
+				isZlib := false
+				if len(peek) >= 2 {
+					if testZr, testErr := zlib.NewReader(bytes.NewReader(peek)); testErr == nil {
+						_ = testZr.Close()
+						isZlib = true
+					}
+				}
+				if isZlib {
+					if zr, err := zlib.NewReader(br); err == nil {
+						defer zr.Close()
+						reader = zr
+					}
 				} else {
-					reader = flate.NewReader(resp.Body)
+					fr := flate.NewReader(br)
+					defer fr.Close()
+					reader = fr
 				}
 			}
 
-			var contentLimit int64
-			if value, ok := reqCfg["maxContentLength"]; ok {
-				contentLimit, _ = strconv.ParseInt(fmt.Sprint(value), 10, 64)
-				if contentLimit > 0 && contentLimit < 1<<62 {
-					reader = io.LimitReader(reader, contentLimit+1)
-				}
-			}
+			reader = io.LimitReader(reader, prepared.contentLimit+1)
 			respBytes, err := io.ReadAll(reader)
 			if err != nil {
 				runOnLoop(func(v *goja.Runtime) {
@@ -208,22 +342,21 @@ func createAxiosModule(vm *goja.Runtime, loop *eventloop.EventLoop, boundary fun
 				})
 				return
 			}
-			if contentLimit > 0 && int64(len(respBytes)) > contentLimit {
+			if int64(len(respBytes)) > prepared.contentLimit {
 				runOnLoop(func(v *goja.Runtime) {
 					reject(v.NewGoError(fmt.Errorf("response exceeds maxContentLength")))
 				})
 				return
 			}
 
-			responseType, _ := reqCfg["responseType"].(string)
-			if responseType != "arraybuffer" {
-				encoding, _ := reqCfg["responseEncoding"].(string)
-				if encoding == "" {
+			if prepared.responseType != "arraybuffer" {
+				encName := prepared.responseEncoding
+				if encName == "" {
 					if _, params, parseErr := mime.ParseMediaType(resp.Header.Get("Content-Type")); parseErr == nil {
-						encoding = params["charset"]
+						encName = params["charset"]
 					}
 				}
-				if enc, _ := charset.Lookup(encoding); enc != nil {
+				if enc, _ := charset.Lookup(encName); enc != nil {
 					if decoded, decodeErr := enc.NewDecoder().Bytes(respBytes); decodeErr == nil {
 						respBytes = decoded
 					}
@@ -238,14 +371,19 @@ func createAxiosModule(vm *goja.Runtime, loop *eventloop.EventLoop, boundary fun
 
 				headersObj := v.NewObject()
 				for k, vals := range resp.Header {
-					_ = headersObj.Set(strings.ToLower(k), strings.Join(vals, ", "))
+					lk := strings.ToLower(k)
+					if lk == "set-cookie" {
+						_ = headersObj.Set(lk, vals)
+					} else {
+						_ = headersObj.Set(lk, strings.Join(vals, ", "))
+					}
 				}
 				_ = resObj.Set("headers", headersObj)
-				_ = resObj.Set("config", reqCfg)
+				_ = resObj.Set("config", prepared.safeConfig)
 
-				if responseType == "arraybuffer" {
-					_ = resObj.Set("data", respBytes)
-				} else if responseType == "text" {
+				if prepared.responseType == "arraybuffer" {
+					_ = resObj.Set("data", v.NewArrayBuffer(respBytes))
+				} else if prepared.responseType == "text" {
 					_ = resObj.Set("data", string(respBytes))
 				} else {
 					// Attempt JSON parse
@@ -264,7 +402,7 @@ func createAxiosModule(vm *goja.Runtime, loop *eventloop.EventLoop, boundary fun
 					errObj := v.NewObject()
 					_ = errObj.Set("message", fmt.Sprintf("Request failed with status code %d", resp.StatusCode))
 					_ = errObj.Set("response", resObj)
-					_ = errObj.Set("config", reqCfg)
+					_ = errObj.Set("config", prepared.safeConfig)
 					reject(errObj)
 				}
 			})

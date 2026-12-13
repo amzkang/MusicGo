@@ -14,8 +14,17 @@ let loginAttempt = null;
 let loginSequence = 0;
 let publicDevice = null;
 const publicSearches = new Map();
-const artistCursors = {};
-const sheetCursors = {};
+const artistCursors = new Map();
+const sheetCursors = new Map();
+
+function setBoundedMap(map, key, value, maxEntries) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxEntries) {
+    const oldest = map.keys().next().value;
+    map.delete(oldest);
+  }
+}
 
 // 汽水 ID 可能超过 JS 安全整数范围，解析前保留整数原文。
 function jsonData(data) {
@@ -135,8 +144,8 @@ async function searchCatalog(keyword, page, type) {
 async function getArtistWorks(item, page) {
   if (!/^\d{1,32}$/.test(String(item.id))) throw new Error("汽水歌手 ID 无效");
   page = page || 1;
-  if (page === 1) artistCursors[item.id] = { 1: "" };
-  const cursors = artistCursors[item.id];
+  if (page === 1) setBoundedMap(artistCursors, item.id, { 1: "" }, 32);
+  const cursors = artistCursors.get(item.id);
   if (!cursors || cursors[page] === undefined) throw new Error("汽水歌手分页状态已失效");
   const data = await publicGet(`/luna/pc/artists/${item.id}/tracks`, { cursor: cursors[page], count: 50, sort_type: 0 });
   if (data.tracks == null && !data.has_more && data.status_info) data.tracks = [];
@@ -375,7 +384,8 @@ async function pollLoginQR(state) {
 
 function getLoginStatus() {
   const vars = env.getUserVariables();
-  return { loggedIn: !!(vars.cookie && vars.userid), message: vars.nickname || "已登录" };
+  const loggedIn = !!(vars.cookie && vars.userid);
+  return { loggedIn, message: loggedIn ? (vars.nickname || "已登录") : "" };
 }
 
 async function accountGet(path, params) {
@@ -397,7 +407,7 @@ async function getUserProfile() {
 
 async function getUserSheets() {
   const result = [];
-  const seen = {};
+  const seen = new Set();
   const seenCursors = new Set([""]);
   let cursor = "";
   for (let page = 0; page < 50; page++) {
@@ -405,8 +415,8 @@ async function getUserSheets() {
     if (!Array.isArray(data.playlists)) throw new Error("汽水歌单响应无效");
     for (const list of data.playlists) {
       const id = itemID(list.id);
-      if (id && !seen[id]) {
-        seen[id] = true;
+      if (id && !seen.has(id)) {
+        seen.add(id);
         result.push({ id, title: String(list.title || list.public_title || "歌单"), coverImg: accountImage(list.cover_url || list.url_cover), count: Number(list.count_tracks || 0) });
       }
     }
@@ -422,8 +432,8 @@ async function getUserSheets() {
 async function getSheetSongs(sheet, page) {
   if (!/^\d{1,32}$/.test(String(sheet))) throw new Error("汽水歌单 ID 无效");
   page = page || 1;
-  if (page === 1 && !sheetCursors[sheet]) sheetCursors[sheet] = { 1: "" };
-  const cursors = sheetCursors[sheet];
+  if (page === 1) setBoundedMap(sheetCursors, sheet, { 1: "" }, 32);
+  const cursors = sheetCursors.get(sheet);
   if (!cursors || cursors[page] === undefined) throw new Error("汽水歌单分页状态已失效");
   const vars = env.getUserVariables();
   const data = await accountGet("/luna/pc/playlist/detail", Object.assign(pcParams(vars.device_id, vars.install_id), {

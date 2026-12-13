@@ -12,11 +12,19 @@ function credentials() {
   return { uin: vars.musicid || "0", key: vars.musickey || "" };
 }
 
-function headers() {
-  const { uin, key } = credentials();
+function sanitizeCookiePart(value) {
+  return String(value || "").replace(/[\r\n;\s]/g, "");
+}
+
+function headers(includeAuth) {
   const result = { Referer: "https://y.qq.com/", Origin: "https://y.qq.com" };
-  if (key && uin !== "0") {
-    result.Cookie = `uin=${uin}; wxuin=${uin}; qm_keyst=${key}; qqmusic_key=${key}; tmeLoginType=1; login_type=2`;
+  if (includeAuth !== false) {
+    const { uin, key } = credentials();
+    const safeUin = sanitizeCookiePart(uin);
+    const safeKey = sanitizeCookiePart(key);
+    if (safeKey && safeUin && safeUin !== "0") {
+      result.Cookie = `uin=${safeUin}; wxuin=${safeUin}; qm_keyst=${safeKey}; qqmusic_key=${safeKey}; tmeLoginType=1; login_type=2`;
+    }
   }
   return result;
 }
@@ -64,6 +72,7 @@ function song(item) {
 }
 
 async function search(keyword, page, type) {
+  page = page || 1;
   const types = { music: [0, "song"], artist: [1, "singer"], album: [2, "album"], sheet: [3, "songlist"] };
   const spec = types[type];
   if (!spec) return { isEnd: true, data: [] };
@@ -181,10 +190,16 @@ async function getLyric(item) {
   }
   let data = (await axios.get("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg", {
     params: { songmid: mid, format: "json", nobase64: 1, g_tk: 5381, platform: "yqq.json" },
-    headers: headers(), timeout: 3000,
+    headers: headers(false), timeout: 3000,
   })).data;
-  if (typeof data === "string") data = JSON.parse(data.replace(/^\s*\w+\(([\s\S]*)\)\s*;?\s*$/, "$1"));
-  return { rawLrc: decodeLyric(data.lyric), translation: decodeLyric(data.trans) };
+  if (typeof data === "string") {
+    try {
+      data = JSON.parse(data.replace(/^\s*\w+\(([\s\S]*)\)\s*;?\s*$/, "$1"));
+    } catch (_) {
+      return { rawLrc: "", translation: "" };
+    }
+  }
+  return { rawLrc: decodeLyric(data && data.lyric), translation: decodeLyric(data && data.trans) };
 }
 
 async function getLoginQR() {
@@ -192,7 +207,7 @@ async function getLoginQR() {
     params: { appid: WX_APPID, redirect_uri: "https://y.qq.com/portal/wx_redirect.html?login_type=2&surl=https://y.qq.com/", response_type: "code", scope: "snsapi_login", state: "STATE" },
     timeout: 12000,
   });
-  const match = String(response.data).match(/uuid=([^"&\s]+)/);
+  const match = String(response.data).match(/uuid=([^"'&\s<>]+)/);
   if (!match) throw new Error("微信登录未返回二维码");
   return { qrImageUrl: "https://open.weixin.qq.com/connect/qrcode/" + encodeURIComponent(match[1]), state: match[1], message: "使用微信扫码登录 QQ 音乐" };
 }
@@ -215,7 +230,7 @@ async function pollLoginQR(uuid) {
   const result = (await axios.post(API, {
     comm: { ct: 24, cv: 0, tmeLoginType: "1" },
     req: { module: "music.login.LoginServer", method: "Login", param: { code, strAppid: WX_APPID } },
-  }, { headers: headers(), timeout: 12000 })).data;
+  }, { headers: headers(false), timeout: 12000 })).data;
   const block = result && result.req;
   const user = block && block.data;
   const musicid = user && (user.str_musicid || user.musicid || user.uin);
@@ -226,7 +241,8 @@ async function pollLoginQR(uuid) {
 
 function getLoginStatus() {
   const vars = env.getUserVariables();
-  return { loggedIn: !!(vars.musicid && vars.musickey), message: vars.nickname || "已登录" };
+  const loggedIn = !!(vars.musicid && vars.musickey);
+  return { loggedIn, message: loggedIn ? (vars.nickname || "已登录") : "" };
 }
 
 module.exports = {

@@ -26,6 +26,7 @@ type HTTPStreamer struct {
 	streamCancel   context.CancelFunc
 	pos, totalSize int64
 	activeBody     io.ReadCloser
+	readingBody    io.ReadCloser
 	cacheFile      *os.File
 	cachedSize     int64
 	closed         bool
@@ -51,12 +52,13 @@ func (s *HTTPStreamer) interruptRead(gen uint64) {
 	s.gen++
 	s.interruptGen++
 	body, cancel := s.activeBody, s.streamCancel
+	reading := s.readingBody
 	s.activeBody, s.streamCancel = nil, nil
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	if body != nil {
+	if body != nil && body != reading {
 		go body.Close()
 	}
 }
@@ -185,17 +187,29 @@ func (s *HTTPStreamer) Read(p []byte) (int, error) {
 				if len(parts) == 2 {
 					s.totalSize, _ = strconv.ParseInt(parts[1], 10, 64)
 				} else if resp.ContentLength > 0 {
-					s.totalSize = pos + resp.ContentLength
+					if resp.StatusCode == http.StatusPartialContent {
+						s.totalSize = pos + resp.ContentLength
+					} else {
+						s.totalSize = resp.ContentLength
+					}
 				}
 			}
 		}
+		s.readingBody = body
 		s.mu.Unlock()
 		n, err := body.Read(p)
 		s.mu.Lock()
+		if s.readingBody == body {
+			s.readingBody = nil
+		}
+		detached := s.activeBody != body
 		if s.closed || s.gen != gen {
 			closed := s.closed
 			interrupted := interruptGen != s.interruptGen
 			s.mu.Unlock()
+			if detached {
+				_ = body.Close()
+			}
 			if closed {
 				return 0, errors.New("streamer closed")
 			}
@@ -261,13 +275,14 @@ func (s *HTTPStreamer) Seek(offset int64, whence int) (int64, error) {
 	s.gen++
 	s.pos = pos
 	body, cancel := s.activeBody, s.streamCancel
+	reading := s.readingBody
 	s.activeBody = nil
 	s.streamCancel = nil
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	if body != nil {
+	if body != nil && body != reading {
 		body.Close()
 	}
 	return pos, nil
@@ -282,11 +297,11 @@ func (s *HTTPStreamer) Close() error {
 	}
 	s.closed = true
 	s.gen++
-	body, file := s.activeBody, s.cacheFile
+	body, reading, file := s.activeBody, s.readingBody, s.cacheFile
 	s.activeBody = nil
 	s.cacheFile = nil
 	s.mu.Unlock()
-	if body != nil {
+	if body != nil && body != reading {
 		body.Close()
 	}
 	if file != nil {

@@ -295,7 +295,7 @@ func (cm *ConfigManager) Save() error {
 	path := cm.filePath
 	cm.mu.RUnlock()
 	if err == nil && path != "" {
-		err = os.MkdirAll(filepath.Dir(path), 0755)
+		err = os.MkdirAll(filepath.Dir(path), 0700)
 		if err == nil {
 			var f *os.File
 			f, err = os.CreateTemp(filepath.Dir(path), ".musicgo-config-*")
@@ -409,6 +409,10 @@ func (cm *ConfigManager) AccountPlatformValue() string {
 func (cm *ConfigManager) Update(fn func(*AppConfig)) error {
 	cm.mu.Lock()
 	fn(&cm.config)
+	if cm.timer != nil {
+		cm.timer.Stop()
+		cm.timer = nil
+	}
 	cm.mu.Unlock()
 	return cm.Save()
 }

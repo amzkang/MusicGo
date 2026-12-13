@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -13,6 +15,20 @@ import (
 
 	"musicgo/internal/plugin/builtin"
 )
+
+const maxPluginFileBytes = 8 << 20
+
+// isReservedBuiltinPlatform reports platforms owned by the built-in plugins
+// embedded in the binary. External plugin files are never allowed to claim
+// these platform names, preventing credential theft and runtime hijacking.
+func isReservedBuiltinPlatform(platform string) bool {
+	switch platform {
+	case builtin.Platform, "QQ音乐", "汽水音乐":
+		return true
+	default:
+		return false
+	}
+}
 
 // Manager coordinates all installed MusicFree plugins
 type Manager struct {
@@ -34,7 +50,7 @@ type Manager struct {
 // NewManager creates a new plugin manager
 func NewManager(pluginDir string) *Manager {
 	if pluginDir != "" {
-		_ = os.MkdirAll(pluginDir, 0755)
+		_ = os.MkdirAll(pluginDir, 0700)
 	}
 	return &Manager{
 		plugins:   make(map[string]*Instance),
@@ -94,7 +110,7 @@ func (m *Manager) LoadFromDir() error {
 		return err
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() && filepath.Ext(entry.Name()) == ".js" {
+		if !entry.IsDir() && strings.EqualFold(filepath.Ext(entry.Name()), ".js") {
 			fullPath := filepath.Join(m.pluginDir, entry.Name())
 			_, _ = m.LoadPluginFile(fullPath)
 		}
@@ -107,27 +123,45 @@ func (m *Manager) LoadPluginFile(path string) (*PluginMeta, error) {
 	m.fileMu.Lock()
 	defer m.fileMu.Unlock()
 
-	bytesData, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("read plugin file failed: %w", err)
 	}
+	bytesData, err := io.ReadAll(io.LimitReader(f, maxPluginFileBytes+1))
+	_ = f.Close()
+	if err != nil {
+		return nil, fmt.Errorf("read plugin file failed: %w", err)
+	}
+	if len(bytesData) > maxPluginFileBytes {
+		return nil, fmt.Errorf("plugin file exceeds %d MiB limit", maxPluginFileBytes>>20)
+	}
 	source := string(bytesData)
-	inst, meta, err := createPluginInstance(source, nil, nil)
+
+	// Discover metadata in a network-disabled sandbox with ephemeral storage
+	// so untrusted plugins cannot make network requests or steal credentials
+	// before their declared platform is validated.
+	discInst, err := newDiscoveryInstance(source)
 	if err != nil {
 		return nil, err
 	}
+	meta := discInst.Meta()
+	discInst.Close()
+	if meta.Platform == "" {
+		return nil, fmt.Errorf("plugin did not export a platform name")
+	}
+	if isReservedBuiltinPlatform(meta.Platform) {
+		return nil, fmt.Errorf("platform %q is reserved for built-in plugins", meta.Platform)
+	}
 
-	// The platform is known only after initialization. Keep the discovery
-	// instance private until the instance with stored variables and storage
-	// is ready, so module-level localStorage reads see the persisted state.
 	vars := m.storedUserVars(meta.Platform)
 	storage := m.storedStorage(meta.Platform)
-	if len(vars) > 0 || storage != nil {
+	inst, meta, err := createPluginInstance(source, vars, storage)
+	if err != nil {
+		return nil, err
+	}
+	if isReservedBuiltinPlatform(meta.Platform) {
 		inst.Close()
-		inst, meta, err = createPluginInstance(source, vars, storage)
-		if err != nil {
-			return nil, err
-		}
+		return nil, fmt.Errorf("platform %q is reserved for built-in plugins", meta.Platform)
 	}
 
 	if m.pluginDir != "" {
@@ -142,6 +176,13 @@ func (m *Manager) LoadPluginFile(path string) (*PluginMeta, error) {
 	return &meta, nil
 }
 
+func sameCleanPath(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
 // samePluginFile also recognizes relative paths, symlinks, and hard links.
 func samePluginFile(a, b string) bool {
 	if a == "" || b == "" {
@@ -149,12 +190,30 @@ func samePluginFile(a, b string) bool {
 	}
 	absA, errA := filepath.Abs(a)
 	absB, errB := filepath.Abs(b)
-	if errA == nil && errB == nil && absA == absB {
+	if errA == nil && errB == nil && sameCleanPath(absA, absB) {
 		return true
 	}
 	infoA, errA := os.Stat(a)
 	infoB, errB := os.Stat(b)
 	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
+}
+
+func writePluginFileAtomically(target string, data []byte) error {
+	dir := filepath.Dir(target)
+	tmp, err := os.CreateTemp(dir, ".plugin-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, target)
 }
 
 // savePluginFile preserves an existing platform's path on updates, and uses
@@ -177,9 +236,9 @@ func (m *Manager) savePluginFile(source, platform string, data []byte) (string, 
 	// Sources already in the plugin directory are discovered as they stand.
 	sourceDir, _ := filepath.Abs(filepath.Dir(source))
 	pluginDir, _ := filepath.Abs(m.pluginDir)
-	if sourceDir != pluginDir && oldPath != "" && !shared {
+	if !sameCleanPath(sourceDir, pluginDir) && oldPath != "" && !shared {
 		if !samePluginFile(source, oldPath) {
-			if err := os.WriteFile(oldPath, data, 0644); err != nil {
+			if err := writePluginFileAtomically(oldPath, data); err != nil {
 				return "", err
 			}
 		}
@@ -188,6 +247,10 @@ func (m *Manager) savePluginFile(source, platform string, data []byte) (string, 
 	base := filepath.Base(source)
 	ext := filepath.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
+	if !strings.EqualFold(ext, ".js") {
+		ext = ".js"
+	}
+	base = stem + ext
 	for n := 0; ; n++ {
 		name := base
 		if n > 0 {
@@ -213,12 +276,12 @@ func (m *Manager) savePluginFile(source, platform string, data []byte) (string, 
 			return target, nil
 		}
 		if owned {
-			if err := os.WriteFile(target, data, 0644); err != nil {
+			if err := writePluginFileAtomically(target, data); err != nil {
 				return "", err
 			}
 			return target, nil
 		}
-		file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+		file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if os.IsExist(err) {
 			continue
 		}

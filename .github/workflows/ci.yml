@@ -24,6 +24,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
@@ -35,12 +36,15 @@ jobs:
             printf 'Unformatted Go files:\n%s\n' "$unformatted" >&2
             exit 1
           fi
-          git diff --check
-      - name: Verify Go modules and static analysis
+          if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            git diff --check HEAD~1 HEAD
+          fi
+      - name: Verify Go modules, static analysis, and unit tests
         run: |
           go mod verify
           go vet ./...
           go vet -tags mygo_noinspector ./...
+          go test ./...
       - name: Lint GitHub workflows
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: Cross-build all six desktop targets

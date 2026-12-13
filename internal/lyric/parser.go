@@ -65,7 +65,10 @@ func ParseWithTranslation(rawLrc, translation string) *ParsedLyric {
 		Meta:  make(map[string]string),
 	}
 
-	lines := strings.Split(strings.ReplaceAll(rawLrc, "\r\n", "\n"), "\n")
+	normalized := strings.TrimPrefix(rawLrc, "\ufeff")
+	normalized = strings.ReplaceAll(normalized, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	lines := strings.Split(normalized, "\n")
 
 	// The metadata is read first, so the offset it holds applies to every
 	// line, even the ones that come before the tag.
@@ -152,7 +155,7 @@ func ParseWithTranslation(rawLrc, translation string) *ParsedLyric {
 
 // FindCurrentIndex returns the index of the line active at the given timestamp in seconds
 func (p *ParsedLyric) FindCurrentIndex(currentSec float64) int {
-	if len(p.Lines) == 0 {
+	if p == nil || len(p.Lines) == 0 {
 		return -1
 	}
 
@@ -175,7 +178,7 @@ func (p *ParsedLyric) FindCurrentIndex(currentSec float64) int {
 
 // GetLine returns the line at index, or nil if out of bounds
 func (p *ParsedLyric) GetLine(idx int) *Line {
-	if idx < 0 || idx >= len(p.Lines) {
+	if p == nil || idx < 0 || idx >= len(p.Lines) {
 		return nil
 	}
 	return &p.Lines[idx]

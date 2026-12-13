@@ -2,7 +2,7 @@ package main
 
 import (
 	_ "embed"
-	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -32,22 +32,28 @@ func main() {
 	mygo.App.SetName("MusicGo")
 	audio.SetLatency(audio.LatencyPlayback)
 	// Register PingFang font if present on system
-	for _, fName := range []string{"PingFangSC-Regular.ttf", "PingFangSC-Medium.ttf", "PingFangSC-Semibold.ttf"} {
-		fp := filepath.Join(os.Getenv("HOME"), ".local/share/fonts/pingfang", fName)
-		if data, err := os.ReadFile(fp); err == nil && len(data) > 0 {
-			_ = ui.RegisterFont(data, "PingFang SC")
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		for _, fName := range []string{"PingFangSC-Regular.ttf", "PingFangSC-Medium.ttf", "PingFangSC-Semibold.ttf"} {
+			fp := filepath.Join(home, ".local", "share", "fonts", "pingfang", fName)
+			if data, err := os.ReadFile(fp); err == nil && len(data) > 0 {
+				_ = ui.RegisterFont(data, "PingFang SC")
+			}
 		}
 	}
 	// 1. Resolve user data directory
 	var appDataDir string
 	if custom := os.Getenv("MUSICGO_DATA_DIR"); custom != "" {
 		appDataDir = custom
-	} else if userConfigDir, err := os.UserConfigDir(); err == nil && os.MkdirAll(filepath.Join(userConfigDir, "MusicGo"), 0755) == nil {
+	} else if userConfigDir, err := os.UserConfigDir(); err == nil && os.MkdirAll(filepath.Join(userConfigDir, "MusicGo"), 0700) == nil {
 		appDataDir = filepath.Join(userConfigDir, "MusicGo")
 	} else {
 		appDataDir = ".data"
 	}
-	_ = os.MkdirAll(appDataDir, 0755)
+	_ = os.MkdirAll(appDataDir, 0700)
+
+	if logFile := setupStartupLog(appDataDir); logFile != nil {
+		defer logFile.Close()
+	}
 
 	dbPath := filepath.Join(appDataDir, "musicgo.db")
 	cfgPath := filepath.Join(appDataDir, "config.json")
@@ -103,6 +109,7 @@ func main() {
 
 	// 8. Initialize Main UI Application
 	app := musicui.NewApp(audioEngine, pluginMgr, st, configMgr, downloadMgr)
+	defer app.Close()
 	app.Images.SetDiskCacheDir(filepath.Join(appDataDir, "cache", "artwork"))
 
 	var mainWindow *mygo.Window
@@ -129,8 +136,15 @@ func main() {
 	// The interface tells whether the global shortcuts are bound.
 	app.HotkeyStatus = hotkeyMgr.Status
 
+	startupHotkeyStop := make(chan struct{})
+	var stopStartupHotkeyOnce sync.Once
+	stopStartupHotkey := func() {
+		stopStartupHotkeyOnce.Do(func() { close(startupHotkeyStop) })
+	}
+
 	// The user turns the global shortcuts on and off in the settings.
 	app.ToggleGlobalShortcuts = func(enabled bool) {
+		stopStartupHotkey()
 		go func() {
 			if enabled {
 				if err := hotkeyMgr.Enable(configMgr.Get().Hotkeys); err != nil {
@@ -163,12 +177,36 @@ func main() {
 
 		_ = mainWindow.SetIcon(defaultIcon)
 
+		// Initialize System Tray (status bar logo)
+		trayErr := hotkeyMgr.SetupTray(trayIcon)
+		if trayErr != nil {
+			log.Printf("MusicGo tray unavailable: %v", trayErr)
+		}
+
+		// Closing the window keeps playback alive. Without a tray, leave a
+		// taskbar entry so that the background player can still be reopened.
+		closeMain := mainWindow.Hide
+		if trayErr != nil {
+			closeMain = mainWindow.Minimize
+		}
+		app.OnClose = func() {
+			// A header click runs inside a GtkGLArea render callback. Hiding
+			// there removes its GL context before the frame is presented.
+			// Post from a goroutine so the current GPU frame can finish first.
+			go mygo.RunOnMain(closeMain)
+		}
+		var offBeforeQuit, offWindowClose func()
+		offWindowClose = mainWindow.OnClose(func(e *mygo.CloseEvent) {
+			e.PreventDefault()
+			app.OnClose()
+		})
+
 		// Keep the native loop alive while background persistence completes,
 		// then let MyGo close its windows and release their renderers.
 		var exitOnce sync.Once
-		var offBeforeQuit, offWindowClose func()
 		cleanExit := func() {
 			exitOnce.Do(func() {
+				stopStartupHotkey()
 				app.SetUpdater(nil)
 				app.SetInvalidate(nil)
 				if app.Images != nil {
@@ -181,6 +219,7 @@ func main() {
 					app.DesktopLyric.Hide()
 				}
 				go func() {
+					hotkeyMgr.Disable()
 					mediaController.Close()
 					saveSettings(configMgr, audioEngine)
 					app.Close()
@@ -189,9 +228,15 @@ func main() {
 					if err := st.Close(); err != nil {
 						log.Printf("MusicGo store close: %v", err)
 					}
-					offWindowClose()
-					offBeforeQuit()
-					mygo.App.Quit()
+					mygo.RunOnMain(func() {
+						if offWindowClose != nil {
+							offWindowClose()
+						}
+						if offBeforeQuit != nil {
+							offBeforeQuit()
+						}
+						mygo.App.Quit()
+					})
 				}()
 			})
 		}
@@ -202,12 +247,6 @@ func main() {
 			e.PreventDefault()
 			cleanExit()
 		})
-
-		// Initialize System Tray (status bar logo)
-		trayErr := hotkeyMgr.SetupTray(trayIcon)
-		if trayErr != nil {
-			log.Printf("MusicGo tray unavailable: %v", trayErr)
-		}
 
 		var visible atomic.Bool
 		visible.Store(mainWindow.IsVisible())
@@ -233,22 +272,6 @@ func main() {
 		app.OnMax = func() {
 			mainWindow.ToggleMaximize()
 		}
-		// Closing the window keeps playback alive. Without a tray, leave a
-		// taskbar entry so that the background player can still be reopened.
-		closeMain := mainWindow.Hide
-		if trayErr != nil {
-			closeMain = mainWindow.Minimize
-		}
-		app.OnClose = func() {
-			// A header click runs inside a GtkGLArea render callback. Hiding
-			// there removes its GL context before the frame is presented.
-			// Post from a goroutine so the current GPU frame can finish first.
-			go mygo.RunOnMain(closeMain)
-		}
-		offWindowClose = mainWindow.OnClose(func(e *mygo.CloseEvent) {
-			e.PreventDefault()
-			app.OnClose()
-		})
 		mygo.App.OnActivate(func(visible bool) {
 			if !visible {
 				mainWindow.Show()
@@ -275,10 +298,16 @@ func main() {
 		// desktop asks for a confirmation on every start, which is a poor
 		// welcome for an application the user just opened.
 		go func() {
-			time.Sleep(2 * time.Second)
+			timer := time.NewTimer(2 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-startupHotkeyStop:
+				return
+			case <-timer.C:
+			}
 			if configMgr.Get().EnableGlobalShortcuts {
 				if err := hotkeyMgr.SetupHotkeys(configMgr.Get().Hotkeys); err != nil {
-					fmt.Printf("MusicGo: 全局快捷键不可用: %v\n", err)
+					log.Printf("MusicGo: 全局快捷键不可用: %v", err)
 				}
 			}
 			app.RequestRedraw()
@@ -287,8 +316,43 @@ func main() {
 	})
 
 	if err := mygo.App.Run(); err != nil {
-		fmt.Printf("MusicGo exited: %v\n", err)
+		log.Printf("MusicGo exited: %v", err)
 	}
+}
+
+const maxLogFileSize = 1 << 20
+
+type logTeeWriter struct {
+	primary   io.Writer
+	secondary io.Writer
+}
+
+// Write always writes to primary first and treats secondary (e.g. os.Stderr
+// on a Windows GUI process without an attached console) as best-effort so an
+// invalid console handle never prevents log entries from reaching musicgo.log.
+func (w logTeeWriter) Write(p []byte) (int, error) {
+	n, err := w.primary.Write(p)
+	if w.secondary != nil {
+		_, _ = w.secondary.Write(p)
+	}
+	return n, err
+}
+
+// setupStartupLog mirrors standard log output into musicgo.log under appDataDir
+// so startup failures remain diagnosable when launched as a GUI app without a
+// console attached (e.g. from a Windows shortcut).
+func setupStartupLog(appDataDir string) *os.File {
+	logPath := filepath.Join(appDataDir, "musicgo.log")
+	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
+	if info, err := os.Stat(logPath); err == nil && info.Size() >= maxLogFileSize {
+		flags = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+	}
+	f, err := os.OpenFile(logPath, flags, 0600)
+	if err != nil {
+		return nil
+	}
+	log.SetOutput(logTeeWriter{primary: f, secondary: os.Stderr})
+	return f
 }
 
 // saveSettings keeps what the user changed in the configuration.
@@ -302,13 +366,26 @@ func saveSettings(configMgr *store.ConfigManager, eng *player.Engine) {
 // musicFreePluginDirs are the folders MusicFreeDesktop keeps its plugins
 // in, so they can be taken over by MusicGo.
 func musicFreePluginDirs() []string {
-	dirs := []string{}
-	if home, err := os.UserHomeDir(); err == nil {
-		dirs = append(dirs,
-			filepath.Join(home, ".config", "MusicFree", "musicfree-plugins"),
-			filepath.Join(home, ".config", "MusicFreeDesktop", "plugins"),
-			filepath.Join(home, "MusicFree", "plugins"),
-		)
+	var dirs []string
+	seen := make(map[string]bool)
+	add := func(dir string) {
+		if dir == "" {
+			return
+		}
+		clean := filepath.Clean(dir)
+		if !seen[clean] {
+			seen[clean] = true
+			dirs = append(dirs, clean)
+		}
+	}
+	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
+		add(filepath.Join(cfgDir, "MusicFree", "musicfree-plugins"))
+		add(filepath.Join(cfgDir, "MusicFreeDesktop", "plugins"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		add(filepath.Join(home, ".config", "MusicFree", "musicfree-plugins"))
+		add(filepath.Join(home, ".config", "MusicFreeDesktop", "plugins"))
+		add(filepath.Join(home, "MusicFree", "plugins"))
 	}
 	return dirs
 }

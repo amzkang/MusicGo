@@ -153,11 +153,16 @@ func (c *AudioCache) pruneLocked(extra int64) bool {
 		used time.Time
 	}
 	var idle []item
+	var removable int64
 	for key, e := range c.entries {
 		total += e.Size
 		if e.users == 0 {
 			idle = append(idle, item{key, e.Used})
+			removable += e.Size
 		}
+	}
+	if extra > 0 && total-removable > c.limit {
+		return false
 	}
 	sort.Slice(idle, func(i, j int) bool { return idle[i].used.Before(idle[j].used) })
 	for _, i := range idle {
@@ -264,15 +269,18 @@ func (c *AudioCache) keep(key, path string, n int64, digest string, generation u
 	}
 	entry := &cacheEntry{Size: n, SHA256: digest, Used: time.Now(), users: 1}
 	meta, err := json.Marshal(entry)
+	metaPath := filepath.Join(c.dir, key+".json")
 	if err == nil {
-		err = os.Rename(path, c.path(key))
+		err = os.WriteFile(metaPath, meta, 0600)
 	}
 	if err == nil {
-		err = os.WriteFile(filepath.Join(c.dir, key+".json"), meta, 0600)
+		err = os.Rename(path, c.path(key))
+		if err != nil {
+			_ = os.Remove(metaPath)
+		}
 	}
 	if err != nil {
 		c.lastError = err.Error()
-		_ = os.Remove(c.path(key))
 		return false
 	}
 	c.partial -= n
