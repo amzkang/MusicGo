@@ -196,6 +196,7 @@ func RenderPersonalized(
 
 				renderRecommendationHero(th, getHeroBackdrop, func(artSize, titleSize float32) {
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(10)).Children(func() {
+						ui.Text("PERSONAL ROAM").Style(style.FontSize(12), style.FontWeight(style.Medium), style.LetterSpacing(2.2), style.TextColor(th.KickerColor()), style.SingleLine(true))
 						ui.Text(func() string {
 							if needsSeedMemo.Get() {
 								return "先选一位喜欢的歌手"

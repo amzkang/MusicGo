@@ -318,8 +318,8 @@ func RenderRecommend(
 				coverBox := ui.Box().Label("推荐唱片封面").
 					Style(
 						style.Width(artSize), style.Height(artSize), style.NoShrink(true),
-						style.Radius(16), style.Overflow(style.Clip), style.Background(th.ActiveBg),
-						style.BorderWidth(1), style.BorderColor(th.Border),
+						style.Radius(theme.RadiusLg), style.Overflow(style.Clip), style.Background(th.ActiveBg),
+						style.Shadow(th.CardShadow()),
 						style.Align(style.Center), style.Justify(style.Center),
 					)
 				coverBox.Children(func() {
@@ -367,7 +367,7 @@ func RenderRecommend(
 							return labels[cat]
 						}
 						return "发现音乐"
-					}).Style(style.FontSize(12), style.LetterSpacing(0.6), style.TextColor(heroMuted), style.SingleLine(true), style.Ellipsis("…"))
+					}).Style(style.FontSize(12), style.FontWeight(style.Medium), style.LetterSpacing(1.4), style.TextColor(th.KickerColor()), style.SingleLine(true), style.Ellipsis("…"))
 
 					ui.Text(func() string {
 						titles := []string{"每日推荐", "大家都在听", "新歌首发", "岁月留声", "安静听一会"}

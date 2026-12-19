@@ -25,7 +25,7 @@ const (
 	TextBody  float32 = 14 // Track titles, body text, nav labels
 	TextTitle float32 = 18 // Section headings
 	TextPage  float32 = 28 // Editorial page titles (serif, never bold)
-	TextHero  float32 = 38 // Editorial hero titles (serif, never bold)
+	TextHero  float32 = 44 // Editorial hero titles (serif, never bold)
 
 	// Font stacks
 	UISansFont       = "PingFang SC, PingFangSC-Regular, -apple-system, BlinkMacSystemFont, Microsoft YaHei UI, Microsoft YaHei, Segoe UI, Noto Sans CJK SC, sans-serif"

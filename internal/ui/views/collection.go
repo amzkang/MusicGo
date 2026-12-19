@@ -246,7 +246,7 @@ func renderCollection(
 		})
 
 		// Hero card
-		ui.Row().Key("collection_hero").Style(style.Width(style.Fill), style.NoShrink(true), style.Radius(16), style.Background(th.CardBg), style.Padding(20, 24), style.Gap(18), style.Align(style.Center)).Children(func() {
+		ui.Row().Key("collection_hero").Style(style.Width(style.Fill), style.NoShrink(true), style.Radius(theme.RadiusLg), style.Background(th.CardBg), style.Shadow(th.CardShadow()), style.Padding(20, 24), style.Gap(18), style.Align(style.Center)).Children(func() {
 			ui.Show(func() bool {
 				art := detailMemo.Get().Item.Artwork
 				return art != "" && getImage != nil && getImage(art) != nil

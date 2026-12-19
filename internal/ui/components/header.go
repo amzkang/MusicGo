@@ -227,8 +227,8 @@ func RenderHeader(
 		ui.Box().Style(s.Width(theme.Space12), s.NoShrink(true))
 
 		searchPlate := ui.Row().Label("全局搜索框").Style(
-			s.Width(300), s.MinWidth(140), s.Shrink(1), s.Height(36), s.Radius(theme.RadiusPill),
-			s.Background(th.HoverBg), s.BorderWidth(1), s.BorderColor(s.Transparent),
+			s.Width(340), s.MinWidth(140), s.Shrink(1), s.Height(38), s.Radius(theme.RadiusPill),
+			s.Background(th.CardBg), s.BorderWidth(1), s.BorderColor(th.Border),
 			s.FocusWithin(s.BorderColor(th.Primary.Alpha(0.45))),
 			s.Padding(0, 14), s.Gap(theme.Space8), s.Align(s.Center),
 		)

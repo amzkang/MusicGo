@@ -117,7 +117,7 @@ func RenderPlaylist(
 		if playlistID == "history" {
 			kindText = "播放历史"
 		}
-		ui.Row().Key("playlist_hero").Style(s.Width(s.Fill), s.NoShrink(true), s.Radius(16), s.Background(th.CardBg), s.Padding(20, 24), s.Gap(18), s.Align(s.Center)).Children(func() {
+		ui.Row().Key("playlist_hero").Style(s.Width(s.Fill), s.NoShrink(true), s.Radius(theme.RadiusLg), s.Background(th.CardBg), s.Shadow(th.CardShadow()), s.Padding(20, 24), s.Gap(18), s.Align(s.Center)).Children(func() {
 			if !builtinPlaylist {
 				ui.Box().Style(s.Width(96), s.Height(96), s.NoShrink(true), s.Background(th.Background), s.Radius(12), s.Overflow(s.Clip), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 					ui.Dynamic(func() {

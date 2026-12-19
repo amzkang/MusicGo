@@ -163,6 +163,26 @@ func LightTheme() *Theme {
 	}
 }
 
+// KickerColor is the small editorial eyebrow tint: a rose derived from the
+// artwork aura, softened per surface so it stays legible without becoming a
+// second brand color. The cover remains the only saturated color source.
+func (t *Theme) KickerColor() s.Color {
+	if t.IsDark() {
+		return s.Hex("#E8A2B4")
+	}
+	return s.Hex("#C22A52")
+}
+
+// CardShadow lifts cards off the page. On Warm Paper the shadow is warm gray
+// and does the separating work instead of a border; on the dark room it is a
+// deeper, quieter falloff.
+func (t *Theme) CardShadow() s.BoxShadow {
+	if t.IsDark() {
+		return s.BoxShadow{X: 0, Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.32)}
+	}
+	return s.BoxShadow{X: 0, Y: 12, Blur: 32, Color: s.RGBA(87, 72, 50, 0.10)}
+}
+
 // OnPrimary follows the platform's foreground, otherwise choosing warm ivory
 // or near-black by contrast.
 func (t *Theme) OnPrimary() s.Color {

@@ -105,8 +105,11 @@ func RenderSidebar(
 		Style(s.Width(SidebarWidth), s.NoShrink(true), s.Height(s.Fill), s.Background(SidebarSurface(th)), s.BorderColor(dividerCol), s.BorderWidth(0, 1, 0, 0)).
 		Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Height(72), s.Padding(0, 20), s.Align(s.Center), s.Gap(10)).DragWindow().Children(func() {
-				ui.Image(icons.Logo).Fit(ui.Contain).Label("MusicGo 标志").Style(s.Width(32), s.Height(32))
-				ui.Text("MusicGo").Style(s.FontSize(17), s.FontWeight(s.Semibold), s.TextColor(th.TextMain), s.LetterSpacing(-0.2))
+				ui.Image(icons.Logo).Fit(ui.Contain).Label("MusicGo 标志").Style(s.Width(34), s.Height(34))
+				ui.Column().Style(s.Gap(1), s.MinWidth(0)).Children(func() {
+					ui.Text("MusicGo").Style(s.FontSize(17), s.FontWeight(s.Semibold), s.TextColor(th.TextMain), s.LetterSpacing(-0.2), s.SingleLine(true))
+					ui.Text("让音乐，回到桌面").Style(s.FontSize(11), s.TextColor(th.TextMuted), s.SingleLine(true))
+				})
 			})
 			ui.Themed(func() *ui.Theme {
 				sidebarTheme := *c.Theme()

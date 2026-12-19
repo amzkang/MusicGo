@@ -40,13 +40,13 @@ func renderSongRow(th *theme.Theme, song plugin.MusicItem, options songRowOption
 	row := ui.Row().Group().Label("歌曲："+song.Title).Focusable().Style(
 		s.Width(s.Fill), s.Height(songRowHeight), s.NoShrink(true), s.Radius(theme.RadiusMd), s.Padding(2, 12),
 		s.Align(s.Center), s.Cursor(s.CursorPointer),
-		s.BorderWidth(1), s.BorderColor(s.Transparent),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(th.Border),
 		s.Hover(s.Background(th.HoverBg)),
-		s.FocusVisible(s.BorderColor(th.Primary.Alpha(0.6))),
+		s.FocusVisible(s.Of(s.BorderWidth(1), s.BorderColor(th.Primary.Alpha(0.6)))),
 		ui.Animate(&ui.Transition{Animation: anim.Quick, Colors: true}),
 		s.Dynamic(func() s.Attr {
 			if isCurrent() {
-				return s.Of(s.Background(th.SelectedBg()), s.BorderColor(th.Border), s.Hover(s.Background(th.SelectedBg())))
+				return s.Of(s.Background(th.SelectedBg()), s.BorderColor(s.Transparent), s.Hover(s.Background(th.SelectedBg())))
 			}
 			return s.Attr{}
 		}),
@@ -88,6 +88,18 @@ func renderSongRow(th *theme.Theme, song plugin.MusicItem, options songRowOption
 			})
 		}
 		songIdentity(song, th, options, rowWidth, isCurrent, getImage)
+		if !options.Preview && song.Platform != "" {
+			ui.Show(func() bool { return rowWidth() >= 720 }, func() {
+				label := song.Platform
+				if label == "local" {
+					label = "本地"
+				}
+				ui.Row().Style(s.Width(112), s.NoShrink(true), s.Align(s.Center), s.Gap(7)).Children(func() {
+					ui.Box().Style(s.Width(6), s.Height(6), s.NoShrink(true), s.Radius(3), s.Background(theme.PlatformColor(song.Platform)))
+					ui.Text(label).Style(s.FontSize(12), s.TextColor(th.TextSub), s.SingleLine(true), s.Ellipsis("…"))
+				})
+			})
+		}
 		if !options.Preview {
 			ui.Show(func() bool { return rowWidth() >= 560 }, func() {
 				text := options.TrailingText

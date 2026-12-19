@@ -464,7 +464,7 @@ func renderPluginCard(th *theme.Theme, state *PluginManagerViewState, meta plugi
 	supportsLogin := pm != nil && pm.SupportsLogin(name)
 	isBuiltin := pluginMetaIsBuiltin(meta)
 
-	ui.Column().Key("plugin_card_"+name).Label("插件卡片："+name).Style(style.MinWidth(0), style.MinHeight(164), style.Padding(18), style.Gap(12), style.Background(th.CardBg), style.BorderWidth(1), style.BorderColor(th.Border), style.Radius(12)).Children(func() {
+	ui.Column().Key("plugin_card_"+name).Label("插件卡片："+name).Style(style.MinWidth(0), style.MinHeight(164), style.Padding(18), style.Gap(12), style.Background(th.CardBg), style.BorderWidth(1), style.BorderColor(th.Border), style.Radius(theme.RadiusLg), style.Shadow(th.CardShadow())).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(12)).Children(func() {
 			ui.Box().Style(style.Width(40), style.Height(40), style.NoShrink(true), style.Radius(10), style.Overflow(style.Clip), style.Background(th.Background), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 				components.CoverImage(getImage, pluginMetaLogo(meta), ui.Contain, 10, icons.Plugin, 22, th.TextSub)

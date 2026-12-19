@@ -9,7 +9,7 @@ import (
 	"musicgo/internal/ui/theme"
 )
 
-const SidebarWidth float32 = 224
+const SidebarWidth float32 = 232
 
 // PageWidth is the space beside the sidebar, in the current zoom's DIPs.
 // Call inside a reactive binding to follow window resizes.
@@ -28,7 +28,7 @@ func PagePadding() float32 {
 	if PageWidth() < 836 {
 		return 24
 	}
-	return 32
+	return 40
 }
 
 func PageContentWidth() float32 {
@@ -111,11 +111,7 @@ func HeroButton(palette *theme.Theme, label string, primary bool) ui.Element {
 			s.Pressed(s.Background(buttonTheme.AccentPressed)),
 		)
 	} else {
-		glassBg := s.RGBA(255, 255, 255, 0.06)
-		if !palette.IsDark() {
-			glassBg = s.RGBA(16, 16, 18, 0.045)
-		}
-		button.Style(s.Background(glassBg), s.BorderWidth(1), s.BorderColor(palette.Border))
+		button.Style(s.Background(s.Transparent), s.BorderWidth(1), s.BorderColor(palette.Border))
 		HoverLights(button, palette)
 	}
 	button.Children(func() {
@@ -141,7 +137,7 @@ func EmptyState(th *theme.Theme, icon *ui.SVG, message string) {
 // across pages.
 func SectionHeader(th *theme.Theme, title string, actions ...func()) {
 	ui.Row().Style(s.Width(s.Fill), s.Height(36), s.Align(s.Center), s.Gap(12)).Children(func() {
-		ui.Text(title).Style(s.FontSize(18), s.FontWeight(s.Bold), s.TextColor(th.TextMain), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+		ui.Text(title).Style(s.Font(theme.DisplaySerifFont), s.FontSize(22), s.FontWeight(s.Regular), s.LetterSpacing(-0.3), s.TextColor(th.TextMain), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
 		for _, action := range actions {
 			action()
 		}

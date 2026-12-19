@@ -272,9 +272,9 @@ func RenderPlayerBar(
 			if eng.IsPlaying() && !state.SeekDragging.Peek() {
 				p.AnimationFrameRate(30)
 			}
-			trackH := float32(2)
+			trackH := float32(3)
 			if state.SeekDragging.Peek() {
-				trackH = 4
+				trackH = 5
 			}
 			y := r.Y + (r.H-trackH)/2
 			p.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: trackH}, th.Border, trackH/2)
@@ -369,7 +369,7 @@ func RenderPlayerBar(
 									}
 									return title
 								}).
-									Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(th.TextMain), style.SingleLine(true)).
+									Style(style.FontSize(14), style.FontWeight(style.Semibold), style.TextColor(th.TextMain), style.SingleLine(true)).
 									ContentTransition(ui.ContentTransition{})
 							})
 
@@ -479,12 +479,12 @@ func RenderPlayerBar(
 							eng.Prev()
 						})
 
-						// Play / Pause: 40px circular primary button
+						// Play / Pause: 44px circular primary button, the bar's only solid accent
 						buttonTheme := th.PlaybackButtonTheme(th.ToMyGoTheme())
 						playBtn := ui.ButtonBase().Key("btn_play_pause").
 							Label("btn_play_pause").
 							Style(
-								style.Width(40), style.Height(40), style.Radius(20),
+								style.Width(44), style.Height(44), style.Radius(22),
 								style.Background(buttonTheme.Accent),
 								style.Hover(style.Background(buttonTheme.AccentHover)),
 								style.Pressed(style.Background(buttonTheme.AccentPressed)),
