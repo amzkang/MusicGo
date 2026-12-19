@@ -26,6 +26,13 @@ type Theme struct {
 	TextMuted       s.Color
 	PlayBarBg       s.Color
 	CardBg          s.Color
+	// SurfaceRaised is a slightly elevated neutral plate (active chips, secondary pills).
+	SurfaceRaised s.Color
+	// AccentPink marks favorite hearts without overtaking the listening-room palette.
+	AccentPink s.Color
+	// AuraRose and AuraAmber provide warm atmospheric fallback glow behind hero cards.
+	AuraRose  s.Color
+	AuraAmber s.Color
 	// Danger paints failures. It follows the theme, so that error text
 	// keeps its contrast on both surfaces.
 	Danger s.Color
@@ -51,38 +58,26 @@ func FromConfig(cfg store.AppConfig) *Theme {
 	return LightTheme()
 }
 
-// SetPlatformAccent leaves the selected palette intact outside account mode.
-func (t *Theme) SetPlatformAccent(platform string) {
+// SetPlatformAccent intentionally preserves MusicGo's unified Listening Room
+// palette across all accounts and sources so switching platforms never fractures
+// visual identity. Multi-source identity is expressed subtly via PlatformColor.
+func (t *Theme) SetPlatformAccent(_ string) {
 	t.buttonBg, t.buttonText, t.buttonHover, t.progress = s.Color{}, s.Color{}, s.Color{}, s.Color{}
 	t.playButtonBg, t.playButtonText, t.playButtonHover = s.Color{}, s.Color{}, s.Color{}
 	t.primaryForeground = s.Color{}
+}
+
+// PlatformColor returns a subtle 6px indicator dot color for multi-source rows.
+func PlatformColor(platform string) s.Color {
 	switch platform {
 	case "QQ音乐":
-		// Keep the web accent as MusicGo's fallback for unverified desktop roles.
-		t.Primary = s.Hex("#31c27c")
-		// Official Windows 22.81: Button_Play/Pause -> MainWndBottom/play/pause.svg.
-		// https://y.qq.com/download/; all three states use the same SVG.
-		t.playButtonBg, t.playButtonText, t.playButtonHover = s.Hex("#00f268"), s.Hex("#000000"), s.Hex("#00f268")
+		return s.Hex("#34E680")
 	case "汽水音乐":
-		// Official PC 3.7.0, assets/main-ClRriGJ-.css (main.asar).
-		// The green active state, neutral primary button and slider are separate roles.
-		t.Primary = s.Hex("#00cb64")
-		t.buttonBg, t.buttonText, t.buttonHover = t.TextMain.Alpha(.85), t.Background, t.TextMain
-		t.playButtonBg, t.playButtonText, t.playButtonHover = t.TextMain.Alpha(.05), t.TextMain.Alpha(.85), t.TextMain.Alpha(.1)
-		t.progress = s.Hex("#666666")
-		if t.IsDark() {
-			t.buttonBg, t.buttonText, t.buttonHover = s.Hex("#ffffff").Alpha(.85), s.Hex("#121212"), s.Hex("#ffffff")
-			white := s.Hex("#ffffff")
-			t.playButtonBg, t.playButtonText, t.playButtonHover = white.Alpha(.05), white.Alpha(.85), white.Alpha(.1)
-			t.progress = s.Hex("#b8b8b8")
-		}
+		return s.Hex("#FF77BC")
 	case "酷狗概念版":
-		// Blue controls with white labels; the APK also ships a cyan v5 palette.
-		// Official Android 5.2.9: skin_common_widget_v3 / skin_playing_bar_progress.
-		// https://download.kugou.com/ (com.kugou.android.lite, versionCode 11590).
-		t.Primary = s.Hex("#00b4ff")
-		t.primaryForeground = s.Hex("#ffffff")
-		t.progress = s.Hex("#51ccff")
+		return s.Hex("#67D2FF")
+	default:
+		return s.Hex("#C2C2C1")
 	}
 }
 
@@ -113,51 +108,74 @@ func (t *Theme) ProgressColor() s.Color {
 	return t.Primary
 }
 
-// DarkTheme layers deep neutral surfaces under a blue accent, so that the
-// eye reads the interface in planes: canvas, sidebar, card, control.
+// DarkTheme implements Suno's Dark Listening Room palette: warm near-black
+// charcoal surfaces, warm ivory primary pills and text, translucent white
+// hairlines, and album-art-driven atmospheric warmth.
 func DarkTheme() *Theme {
 	return &Theme{
-		Name:       "Dark",
-		Background: s.Hex("#111111"), HeaderBg: s.Hex("#111111"),
-		HeaderTextColor: s.Hex("#f2f2f2"), SidebarBg: s.Hex("#161616"),
-		PanelBg: s.Hex("#111111"), HoverBg: s.Hex("#232323"),
-		ActiveBg: s.Hex("#2d2d2d"), Border: s.Hex("#2a2a2a"),
-		Primary: s.Hex("#5b8dff"), TextMain: s.Hex("#f2f2f2"),
-		TextSub: s.Hex("#a6a6a6"), TextMuted: s.Hex("#9a9a9a"),
-		PlayBarBg: s.Hex("#181818"), CardBg: s.Hex("#191919"),
-		Danger: s.Hex("#f87171"),
+		Name:            "Dark",
+		Background:      s.Hex("#101012"),
+		HeaderBg:        s.Hex("#101012"),
+		HeaderTextColor: s.Hex("#F7F4EF"),
+		SidebarBg:       s.Hex("#0B0B0D"),
+		PanelBg:         s.Hex("#101012"),
+		HoverBg:         s.Hex("#1C1C1F"),
+		ActiveBg:        s.Hex("#313032"),
+		Border:          s.RGBA(255, 255, 255, 0.09),
+		Primary:         s.Hex("#F7F4EF"),
+		TextMain:        s.Hex("#F7F4EF"),
+		TextSub:         s.Hex("#C2C2C1"),
+		TextMuted:       s.Hex("#8C8C90"),
+		PlayBarBg:       s.Hex("#19191B"),
+		CardBg:          s.Hex("#19191B"),
+		SurfaceRaised:   s.Hex("#252529"),
+		AccentPink:      s.Hex("#FD429C"),
+		AuraRose:        s.Hex("#E64468"),
+		AuraAmber:       s.Hex("#E66121"),
+		Danger:          s.Hex("#FB7185"),
 	}
 }
 
-// LightTheme layers a quiet grey canvas under white cards and a blue
-// accent, with the same plane ordering as the dark theme.
+// LightTheme implements the Warm Paper daytime listening room: warm ivory paper
+// canvas, warm stone rail, pure white cards, and crisp near-black primary pills.
 func LightTheme() *Theme {
 	return &Theme{
-		Name:       "Light",
-		Background: s.Hex("#f6f6f6"), HeaderBg: s.Hex("#f6f6f6"),
-		HeaderTextColor: s.Hex("#1a1a1a"), SidebarBg: s.Hex("#f1f1f1"),
-		PanelBg: s.Hex("#f6f6f6"), HoverBg: s.Hex("#eeeeee"),
-		ActiveBg: s.Hex("#e6e6e6"), Border: s.Hex("#e2e2e2"),
-		Primary: s.Hex("#2563eb"), TextMain: s.Hex("#1a1a1a"),
-		TextSub: s.Hex("#5f5f5f"), TextMuted: s.Hex("#6b6b6b"),
-		PlayBarBg: s.Hex("#ffffff"), CardBg: s.Hex("#ffffff"),
-		Danger: s.Hex("#dc2626"),
+		Name:            "Light",
+		Background:      s.Hex("#F7F4EF"),
+		HeaderBg:        s.Hex("#F7F4EF"),
+		HeaderTextColor: s.Hex("#141416"),
+		SidebarBg:       s.Hex("#EFEAE2"),
+		PanelBg:         s.Hex("#F7F4EF"),
+		HoverBg:         s.Hex("#EAE4DB"),
+		ActiveBg:        s.Hex("#E1DAD0"),
+		Border:          s.RGBA(16, 16, 18, 0.09),
+		Primary:         s.Hex("#101012"),
+		TextMain:        s.Hex("#141416"),
+		TextSub:         s.Hex("#57534E"),
+		TextMuted:       s.Hex("#8A847C"),
+		PlayBarBg:       s.Hex("#FFFFFF"),
+		CardBg:          s.Hex("#FFFFFF"),
+		SurfaceRaised:   s.Hex("#EAE4DB"),
+		AccentPink:      s.Hex("#E11D48"),
+		AuraRose:        s.Hex("#E64468"),
+		AuraAmber:       s.Hex("#E66121"),
+		Danger:          s.Hex("#E11D48"),
 	}
 }
 
-// OnPrimary follows the platform's foreground, otherwise choosing by contrast.
+// OnPrimary follows the platform's foreground, otherwise choosing warm ivory
+// or near-black by contrast.
 func (t *Theme) OnPrimary() s.Color {
 	if t.primaryForeground.A != 0 {
 		return t.primaryForeground
 	}
 	if luminance(t.Primary) > 0.179 {
-		return s.Hex("#000000")
+		return s.Hex("#101012")
 	}
-	return s.Hex("#ffffff")
+	return s.Hex("#F7F4EF")
 }
 
-// PrimaryText keeps bright platform accents readable as text and small icons.
-// Filled controls retain Primary; lyric overlays already use light text.
+// PrimaryText keeps accents readable as text and small icons in both themes.
 func (t *Theme) PrimaryText() s.Color {
 	if luminance(t.Primary) > 0.179 && luminance(t.TextMain) < 0.179 {
 		return t.Primary.Mix(t.TextMain, .6)
@@ -181,8 +199,12 @@ func (t *Theme) IsDark() bool {
 	return t != nil && luminance(t.Background) < 0.179
 }
 
-// SelectedBg keeps small accent text readable on selected neutral surfaces.
+// SelectedBg gives active playing rows a calm elevated charcoal or warm paper
+// plane without heavy color saturation.
 func (t *Theme) SelectedBg() s.Color {
+	if t.SurfaceRaised.A != 0 {
+		return t.SurfaceRaised
+	}
 	return t.ActiveBg.Mix(t.CardBg, .5)
 }
 
@@ -204,36 +226,36 @@ func (t *Theme) PrimaryState(amount float32) s.Color {
 	return t.Primary.Mix(target, amount)
 }
 
-// Stage supplies the fixed light foreground used over dark artwork overlays.
+// Stage supplies the fixed warm-ivory foreground used over dark artwork overlays.
 func Stage() *Theme {
 	t := DarkTheme()
-	t.Background = s.Hex("#242424")
-	t.TextMain = s.Hex("#fafafa")
-	t.TextSub = s.Hex("#bebebe")
+	t.Background = s.Hex("#101012")
+	t.TextMain = s.Hex("#F7F4EF")
+	t.TextSub = s.Hex("#C2C2C1")
 	t.Primary = t.TextMain
-	t.Border = s.Hex("#707070")
-	t.HoverBg = s.Hex("#424242")
-	t.ActiveBg = s.Hex("#d8d8d8")
+	t.Border = s.RGBA(255, 255, 255, 0.14)
+	t.HoverBg = s.RGBA(255, 255, 255, 0.12)
+	t.ActiveBg = s.RGBA(255, 255, 255, 0.20)
 	return t
 }
 
-// ForLyrics keeps the user's accent while making controls readable over artwork.
-// The library theme and MyGo's application palette are left intact.
+// ForLyrics supplies the warm ivory listening-room foreground over blurred cover
+// artwork regardless of whether the main window uses Dark or Warm Paper Light.
 func (t *Theme) ForLyrics() *Theme {
 	result := *t
-	white := s.Hex("#ffffff")
-	result.TextMain = white
-	result.TextSub = white.Alpha(0.6)
-	result.TextMuted = white.Alpha(0.4)
-	result.Border = white.Alpha(0.18)
-	result.CardBg = white.Alpha(0.08)
-	result.HoverBg = white.Alpha(0.12)
-	result.ActiveBg = white.Alpha(0.18)
-	if result.buttonBg.A != 0 {
-		result.buttonBg, result.buttonText, result.buttonHover = white.Alpha(.85), s.Hex("#121212"), white
-		result.playButtonBg, result.playButtonText, result.playButtonHover = white.Alpha(.05), white.Alpha(.85), white.Alpha(.1)
-		result.progress = s.Hex("#b8b8b8")
-	}
+	ivory := s.Hex("#F7F4EF")
+	result.Primary = ivory
+	result.primaryForeground = s.Hex("#101012")
+	result.TextMain = ivory
+	result.TextSub = ivory.Alpha(0.64)
+	result.TextMuted = ivory.Alpha(0.42)
+	result.Border = s.RGBA(255, 255, 255, 0.14)
+	result.CardBg = s.RGBA(255, 255, 255, 0.08)
+	result.HoverBg = s.RGBA(255, 255, 255, 0.14)
+	result.ActiveBg = s.RGBA(255, 255, 255, 0.22)
+	result.progress = ivory
+	result.buttonBg, result.buttonText, result.buttonHover = ivory, s.Hex("#101012"), s.Hex("#FCFBF9")
+	result.playButtonBg, result.playButtonText, result.playButtonHover = ivory, s.Hex("#101012"), s.Hex("#FCFBF9")
 	return &result
 }
 
@@ -257,9 +279,9 @@ func (t *Theme) ToMyGoTheme() *ui.Theme {
 	mt.Focus = t.Primary.Alpha(0.45)
 	mt.Selection = t.Primary.Alpha(0.18)
 	mt.Danger = t.Danger
-	mt.Radius = 10
-	mt.Spacing = 4
-	mt.Font = "PingFang SC, PingFangSC-Regular, -apple-system, BlinkMacSystemFont, Noto Sans CJK SC, sans-serif"
+	mt.Radius = RadiusMd
+	mt.Spacing = Space4
+	mt.Font = UISansFont
 	return mt
 }
 

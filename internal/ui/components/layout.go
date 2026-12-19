@@ -63,17 +63,21 @@ func CoverImage(getImage func(string) *ui.Bitmap, url string, fit ui.Fit, radius
 }
 
 func PageTitle(th *theme.Theme, title string) ui.Element {
-	return ui.Text(title).Style(s.FontSize(24), s.FontWeight(s.Bold), s.TextColor(th.TextMain), s.MinWidth(0), s.MinHeight(32), s.SingleLine(true), s.Ellipsis("…"))
+	return ui.Text(title).Style(
+		s.Font(theme.DisplaySerifFont), s.FontSize(theme.TextPage), s.FontWeight(s.Regular),
+		s.LetterSpacing(-0.4), s.TextColor(th.TextMain),
+		s.MinWidth(0), s.MinHeight(36), s.SingleLine(true), s.Ellipsis("…"),
+	)
 }
 
 func Button(label string) ui.Element {
-	return ui.Button(label).Style(s.Height(36), s.NoShrink(true), s.Radius(10), s.Padding(0, 16), s.Cursor(s.CursorPointer))
+	return ui.Button(label).Style(s.Height(36), s.NoShrink(true), s.Radius(theme.RadiusPill), s.Padding(0, theme.Space16), s.Cursor(s.CursorPointer))
 }
 
 func PrimaryButton(th *theme.Theme, label string) ui.Element {
 	buttonTheme := th.ButtonTheme(th.ToMyGoTheme())
 	return ui.PrimaryButton(label).Style(
-		s.Height(36), s.NoShrink(true), s.Radius(10), s.Padding(0, 16), s.Cursor(s.CursorPointer),
+		s.Height(36), s.NoShrink(true), s.Radius(theme.RadiusPill), s.Padding(0, theme.Space20), s.Cursor(s.CursorPointer),
 		s.Background(buttonTheme.Accent),
 		s.TextColor(buttonTheme.AccentText),
 		s.Hover(s.Background(buttonTheme.AccentHover)),
@@ -83,7 +87,7 @@ func PrimaryButton(th *theme.Theme, label string) ui.Element {
 
 func IconButton(th *theme.Theme, label string, icon *ui.SVG, color s.Color) ui.Element {
 	button := Tooltip(ui.ButtonBase().Label(label), label).
-		Style(s.Width(32), s.Height(32), s.NoShrink(true), s.Radius(8), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer))
+		Style(s.Width(32), s.Height(32), s.NoShrink(true), s.Radius(theme.RadiusPill), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer))
 	HoverLights(button, th)
 	button.Children(func() { ui.Icon(icon).Style(s.Width(15), s.Height(15), s.TextColor(color)) })
 	return button
@@ -95,7 +99,7 @@ func BackButton(th *theme.Theme, label string) ui.Element {
 
 func HeroButton(palette *theme.Theme, label string, primary bool) ui.Element {
 	button := ui.ButtonBase().Label(label).
-		Style(s.Height(40), s.Padding(0, 18), s.Radius(20), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
+		Style(s.Height(40), s.Padding(0, theme.Space20), s.Radius(theme.RadiusPill), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
 		FocusRingColor(palette.TextMain)
 	color := palette.TextMain
 	if primary {
@@ -107,15 +111,19 @@ func HeroButton(palette *theme.Theme, label string, primary bool) ui.Element {
 			s.Pressed(s.Background(buttonTheme.AccentPressed)),
 		)
 	} else {
-		button.Style(s.BorderWidth(1), s.BorderColor(palette.Border))
+		glassBg := s.RGBA(255, 255, 255, 0.06)
+		if !palette.IsDark() {
+			glassBg = s.RGBA(16, 16, 18, 0.045)
+		}
+		button.Style(s.Background(glassBg), s.BorderWidth(1), s.BorderColor(palette.Border))
 		HoverLights(button, palette)
 	}
 	button.Children(func() {
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Gap(theme.Space8), s.Align(s.Center)).Children(func() {
 			if primary && strings.HasPrefix(label, "播放") {
 				ui.Icon(icons.Play).Style(s.Width(14), s.Height(14), s.TextColor(color))
 			}
-			ui.Text(label).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(color))
+			ui.Text(label).Style(s.FontSize(theme.TextSub), s.FontWeight(s.Semibold), s.TextColor(color))
 		})
 	})
 	return button

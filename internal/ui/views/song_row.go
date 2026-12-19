@@ -15,7 +15,7 @@ import (
 	"musicgo/internal/ui/theme"
 )
 
-const songRowHeight float32 = 64
+const songRowHeight float32 = 60
 
 // A row only renders a snapshot and invokes callbacks; its caller owns data,
 // playback queues, async work and any page-specific menu entries.
@@ -38,14 +38,15 @@ func renderSongRow(th *theme.Theme, song plugin.MusicItem, options songRowOption
 	}
 
 	row := ui.Row().Group().Label("歌曲："+song.Title).Focusable().Style(
-		s.Width(s.Fill), s.Height(songRowHeight), s.NoShrink(true), s.Radius(8), s.Padding(2, 10),
+		s.Width(s.Fill), s.Height(songRowHeight), s.NoShrink(true), s.Radius(theme.RadiusMd), s.Padding(2, 12),
 		s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.BorderWidth(1), s.BorderColor(s.Transparent),
 		s.Hover(s.Background(th.HoverBg)),
-		s.FocusVisible(s.BorderWidth(1), s.BorderColor(th.Primary)),
+		s.FocusVisible(s.BorderColor(th.Primary.Alpha(0.6))),
 		ui.Animate(&ui.Transition{Animation: anim.Quick, Colors: true}),
 		s.Dynamic(func() s.Attr {
 			if isCurrent() {
-				return s.Of(s.Background(th.SelectedBg()), s.Hover(s.Background(th.SelectedBg())))
+				return s.Of(s.Background(th.SelectedBg()), s.BorderColor(th.Border), s.Hover(s.Background(th.SelectedBg())))
 			}
 			return s.Attr{}
 		}),
@@ -133,7 +134,7 @@ func renderSongRow(th *theme.Theme, song plugin.MusicItem, options songRowOption
 func songIdentity(song plugin.MusicItem, th *theme.Theme, options songRowOptions, rowWidth func() float32, isCurrent func() bool, getImage func(string) *ui.Bitmap) {
 	ui.Row().Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(12)).Children(func() {
 		cover := ui.ButtonBase().Key("cover").Group().Label("播放歌曲："+song.Title).
-			Style(s.Width(44), s.Height(44), s.NoShrink(true), s.Radius(8), s.Overflow(s.Clip), s.Background(th.ActiveBg), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
+			Style(s.Width(42), s.Height(42), s.NoShrink(true), s.Radius(8), s.Overflow(s.Clip), s.Background(th.ActiveBg), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
 			Disabled(options.Play == nil)
 		cover.Children(func() {
 			components.CoverImage(getImage, song.Artwork, ui.Cover, 0, icons.Album, 18, th.TextSub)
@@ -253,7 +254,7 @@ func renderMusicRow(
 				return "收藏"
 			}).
 			Disabled(st == nil).
-			Style(s.Width(32), s.Height(32), s.NoShrink(true), s.Radius(8), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer))
+			Style(s.Width(32), s.Height(32), s.NoShrink(true), s.Radius(theme.RadiusPill), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer))
 		components.HoverLights(fav, th)
 		fav.Children(func() {
 			ui.Icon(func() *ui.SVG {
@@ -263,9 +264,12 @@ func renderMusicRow(
 				return icons.HeartOutline
 			}).Style(s.Width(15), s.Height(15), s.TextColor(func() s.Color {
 				if isFav() {
+					if th.AccentPink.A != 0 {
+						return th.AccentPink
+					}
 					return th.PrimaryText()
 				}
-				return th.TextMain
+				return th.TextSub
 			}))
 		})
 		fav.OnClick(func() {
@@ -283,7 +287,7 @@ func renderMusicRow(
 			}
 			dlBtn := ui.ButtonBase().Key("download").Label("下载").Tooltip("下载").
 				Disabled(dl == nil || song.Platform == "local").
-				Style(s.Width(32), s.Height(32), s.NoShrink(true), s.Radius(8), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer))
+				Style(s.Width(32), s.Height(32), s.NoShrink(true), s.Radius(theme.RadiusPill), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer))
 			components.HoverLights(dlBtn, th)
 			dlBtn.Children(func() {
 				ui.Icon(icons.Download).Style(s.Width(15), s.Height(15), s.TextColor(func() s.Color {
@@ -304,7 +308,7 @@ func renderMusicRow(
 		}
 
 		button := components.Tooltip(ui.ButtonBase().Key("more").Label("歌曲更多操作"), "更多操作").
-			Style(s.Width(32), s.Height(32), s.NoShrink(true), s.Radius(8), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer))
+			Style(s.Width(32), s.Height(32), s.NoShrink(true), s.Radius(theme.RadiusPill), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer))
 		components.HoverLights(button, th)
 		button.Children(func() {
 			ui.Text("···").Style(s.FontSize(18), s.TextColor(th.TextSub))

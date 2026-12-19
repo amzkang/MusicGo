@@ -35,7 +35,14 @@ func (s *LyricBackdropState) draw(p *ui.Painter, r ui.Rect) {
 		progress = min(1, max(0, float32(p.Now().Sub(s.started))/float32(lyricBackdropFade)))
 		progress = 1 - (1-progress)*(1-progress)*(1-progress)
 	}
-	p.Fill(r, style.Hex("#ffffff"), 0)
+	p.Fill(r, style.Hex("#0D0D10"), 0)
+	if s.previous == nil && s.current == nil {
+		p.FillGradient(r, ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{
+			{Color: style.Hex("#E64468").Alpha(0.24), At: 0},
+			{Color: style.Hex("#0D0D10").Alpha(0.0), At: 0.52},
+			{Color: style.Hex("#E66121").Alpha(0.20), At: 1},
+		}}, 0)
+	}
 	area := ui.Rect{X: r.X - 144, Y: r.Y - 144, W: r.W + 288, H: r.H + 288}
 	if s.previous != nil {
 		alpha := float32(1)
@@ -47,11 +54,10 @@ func (s *LyricBackdropState) draw(p *ui.Painter, r ui.Rect) {
 	if s.current != nil {
 		paintBackdropImage(p, s.current, area, progress)
 	}
-	// Match the reference's 35% -> 24% artwork brightness across the page.
-	// A light application theme must not wash out the white lyric text.
+	// Deep listening-room vignette keeps warm ivory lyrics crisp over bright covers.
 	p.FillGradient(r, ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
-		{Color: style.RGBA(0, 0, 0, 0.65), At: 0},
-		{Color: style.RGBA(0, 0, 0, 0.76), At: 1},
+		{Color: style.RGBA(13, 13, 16, 0.60), At: 0},
+		{Color: style.RGBA(13, 13, 16, 0.78), At: 1},
 	}}, 0)
 	if progress < 1 {
 		p.AnimationFrameRate(30)

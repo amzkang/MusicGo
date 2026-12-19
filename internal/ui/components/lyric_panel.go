@@ -355,43 +355,31 @@ func RenderFullScreenLyric(
 					return "暂无播放歌曲"
 				}).Style(
 					s.Width(s.Fill),
+					s.Font(theme.DisplaySerifFont),
 					s.FontSize(func() float32 {
 						w := sizeReader.Get().Width
-						return max(float32(24), min(w*0.026, float32(32)))
+						return max(float32(28), min(w*0.030, float32(36)))
 					}),
-					s.LineHeight(1.2), s.FontWeight(s.Bold), s.TextAlign(s.Center), s.TextColor(th.TextMain), s.SingleLine(true), s.Ellipsis("…"),
+					s.LineHeight(1.18), s.FontWeight(s.Regular), s.TextAlign(s.Center), s.TextColor(th.TextMain), s.SingleLine(true), s.Ellipsis("…"),
 				).ContentTransition(ui.ContentTransition{})
 
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Text(func() string {
-						if sigs.SongVer != nil {
-							_ = sigs.SongVer.Get()
-						}
-						artist := "未知歌手"
-						if song := eng.CurrentSong(); song != nil && song.Artist != "" {
-							artist = song.Artist
-						}
-						return "歌手：" + artist
-					}).Style(s.Width(s.Fill), s.TextAlign(s.Center), s.FontSize(15), s.LineHeight(1.2), s.TextColor(th.TextSub), s.SingleLine(true), s.Ellipsis("…"))
-
-					ui.Show(func() bool {
-						if sigs.SongVer != nil {
-							_ = sigs.SongVer.Get()
-						}
-						song := eng.CurrentSong()
-						return song != nil && song.Album != ""
-					}, func() {
-						ui.Text(func() string {
-							if sigs.SongVer != nil {
-								_ = sigs.SongVer.Get()
-							}
-							if song := eng.CurrentSong(); song != nil {
-								return "专辑：" + song.Album
-							}
-							return ""
-						}).Style(s.Width(s.Fill), s.TextAlign(s.Center), s.FontSize(15), s.LineHeight(1.2), s.TextColor(th.TextSub), s.SingleLine(true), s.Ellipsis("…"))
-					})
-				})
+				ui.Text(func() string {
+					if sigs.SongVer != nil {
+						_ = sigs.SongVer.Get()
+					}
+					song := eng.CurrentSong()
+					if song == nil {
+						return ""
+					}
+					artist := song.Artist
+					if artist == "" {
+						artist = "未知歌手"
+					}
+					if song.Album != "" && song.Album != song.Title {
+						return artist + " · " + song.Album
+					}
+					return artist
+				}).Style(s.Width(s.Fill), s.TextAlign(s.Center), s.FontSize(14), s.LineHeight(1.3), s.TextColor(th.TextSub), s.SingleLine(true), s.Ellipsis("…"))
 			})
 		})
 		ui.Column().Label("歌词内容").Style(s.Basis(0), s.Grow(3), s.MinWidth(0), s.Height(s.Fill)).Children(func() {

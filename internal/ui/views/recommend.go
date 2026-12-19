@@ -2,6 +2,7 @@ package views
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"sync"
 	"time"
@@ -313,26 +314,88 @@ func RenderRecommend(
 				return nil
 			}
 			renderRecommendationHero(th, getHeroBackdrop, func(artSize, titleSize float32) {
-				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(10)).Children(func() {
-					ui.Text(func() string {
+				// Left: Editorial album cover (with subtle calendar stamp on 每日推荐)
+				coverBox := ui.Box().Label("推荐唱片封面").
+					Style(
+						style.Width(artSize), style.Height(artSize), style.NoShrink(true),
+						style.Radius(16), style.Overflow(style.Clip), style.Background(th.ActiveBg),
+						style.BorderWidth(1), style.BorderColor(th.Border),
+						style.Align(style.Center), style.Justify(style.Center),
+					)
+				coverBox.Children(func() {
+					ui.Dynamic(func() {
 						songs := snapMemo.Get().Songs
+						art := ""
 						if len(songs) > 0 {
-							return songs[0].Title
+							art = songs[0].Artwork
 						}
-						return "听见，心之所向。"
-					}).Style(style.FontSize(titleSize), style.FontWeight(style.Bold), style.TextColor(heroText), style.SingleLine(true), style.Ellipsis("…"))
+						components.CoverImage(getImage, art, ui.Cover, 0, icons.Album, artSize*0.24, heroMuted)
+					})
+					ui.Show(func() bool { return snapMemo.Get().Category == 0 }, func() {
+						now := time.Now()
+						weekdays := []string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}
+						ui.Column().Style(
+							style.Position(style.Absolute), style.Top(0), style.Left(0),
+							style.Width(style.Fill), style.Height(style.Fill),
+							style.Background(style.RGBA(16, 16, 18, 0.36)),
+							style.Align(style.Center), style.Justify(style.Center), style.Gap(2),
+						).Children(func() {
+							ui.Text(weekdays[now.Weekday()]).Style(
+								style.FontSize(11), style.LetterSpacing(1.2),
+								style.TextColor(style.Hex("#FCFBF9").Alpha(0.86)),
+							)
+							ui.Text(fmt.Sprintf("%d", now.Day())).Style(
+								style.Font(theme.DisplaySerifFont),
+								style.FontSize(artSize*0.40), style.FontWeight(style.Regular),
+								style.LineHeight(1.0), style.TextColor(style.Hex("#FCFBF9")),
+							)
+						})
+					})
+				})
+
+				// Right: Editorial eyebrow, serif title, concise summary & pill CTAs
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(8)).Children(func() {
+					ui.Text(func() string {
+						cat := snapMemo.Get().Category
+						if cat == 0 {
+							now := time.Now()
+							weekdays := []string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}
+							return fmt.Sprintf("%d月%d日 · %s", int(now.Month()), now.Day(), weekdays[now.Weekday()])
+						}
+						labels := []string{"每日推荐", "热门单曲", "近期发行", "经典回顾", "纯音乐"}
+						if cat >= 0 && cat < len(labels) {
+							return labels[cat]
+						}
+						return "发现音乐"
+					}).Style(style.FontSize(12), style.LetterSpacing(0.6), style.TextColor(heroMuted), style.SingleLine(true), style.Ellipsis("…"))
 
 					ui.Text(func() string {
-						songs := snapMemo.Get().Songs
+						titles := []string{"每日推荐", "大家都在听", "新歌首发", "岁月留声", "安静听一会"}
+						cat := snapMemo.Get().Category
+						if cat >= 0 && cat < len(titles) {
+							return titles[cat]
+						}
+						return "发现音乐"
+					}).Style(
+						style.Font(theme.DisplaySerifFont), style.FontSize(titleSize+4), style.FontWeight(style.Regular),
+						style.LetterSpacing(-0.6), style.TextColor(heroText), style.SingleLine(true), style.Ellipsis("…"),
+					)
+
+					ui.Text(func() string {
+						snap := snapMemo.Get()
+						songs := snap.Songs
 						if len(songs) == 0 {
-							return "搜索喜欢的歌手，开始今天的音乐。"
+							return "搜索喜欢的歌手，开始今天的音乐"
 						}
-						hero := songs[0]
-						sub := hero.Artist
-						if hero.Album != "" && hero.Album != hero.Title {
-							sub += " / " + hero.Album
+						totalSec := 0
+						for _, item := range songs {
+							totalSec += int(item.Duration)
 						}
-						return sub
+						mins := max(1, (totalSec+30)/60)
+						if snap.Category == 0 {
+							return fmt.Sprintf("%d 首今日精选 · 约 %d 分钟", len(songs), mins)
+						}
+						return fmt.Sprintf("%d 首单曲 · 约 %d 分钟", len(songs), mins)
 					}).Style(style.FontSize(13), style.TextColor(heroMuted), style.SingleLine(true), style.Ellipsis("…"))
 
 					ui.Row().Style(style.Margin(6, 0, 0, 0), style.Align(style.Center), style.Gap(10)).Children(func() {
@@ -364,8 +427,8 @@ func RenderRecommend(
 							}).
 							FocusRingColor(heroText).
 							Style(
-								style.Width(40), style.Height(40), style.Radius(20),
-								style.BorderWidth(1), style.BorderColor(th.TextSub.Alpha(0.55)),
+								style.Width(40), style.Height(40), style.Radius(theme.RadiusPill),
+								style.BorderWidth(1), style.BorderColor(th.Border),
 								style.Hover(style.Background(th.HoverBg)),
 								style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer),
 								ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true}),
@@ -382,6 +445,9 @@ func RenderRecommend(
 								style.Width(16), style.Height(16),
 								style.TextColor(func() style.Color {
 									if isFav() {
+										if th.AccentPink.A != 0 {
+											return th.AccentPink
+										}
 										return th.PrimaryText()
 									}
 									return th.TextMain
@@ -396,19 +462,6 @@ func RenderRecommend(
 						})
 					})
 				})
-
-				ui.Box().Label("推荐唱片封面").
-					Style(style.Width(artSize), style.Height(artSize), style.NoShrink(true), style.Radius(8), style.Overflow(style.Clip), style.Background(th.ActiveBg), style.Align(style.Center), style.Justify(style.Center)).
-					Children(func() {
-						ui.Dynamic(func() {
-							songs := snapMemo.Get().Songs
-							art := ""
-							if len(songs) > 0 {
-								art = songs[0].Artwork
-							}
-							components.CoverImage(getImage, art, ui.Cover, 0, icons.Album, artSize*0.24, heroMuted)
-						})
-					})
 			})
 
 			// Category tabs & quick search tags
@@ -419,11 +472,17 @@ func RenderRecommend(
 				})
 				ui.Show(func() bool { return components.PageWidth() >= 836 }, func() {
 					ui.Spacer()
-					ui.Row().Style(style.Wrap(true), style.MinWidth(0), style.Gap(16), style.Align(style.Center)).Children(func() {
+					ui.Row().Style(style.Wrap(true), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
 						for _, tag := range searchTags {
 							currTag := tag
 							btn := ui.ButtonBase().Key("rec_tag_"+currTag).Group().
-								Style(style.Height(32), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer))
+								Style(
+									style.Height(28), style.Padding(0, 12), style.Radius(theme.RadiusPill),
+									style.Background(style.Transparent), style.BorderWidth(1), style.BorderColor(th.Border),
+									style.Hover(style.Of(style.Background(th.HoverBg), style.BorderColor(th.Primary.Alpha(0.35)))),
+									style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer),
+									ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true}),
+								)
 							btn.Children(func() {
 								ui.Text(currTag).Style(
 									style.FontSize(12), style.TextColor(th.TextSub),

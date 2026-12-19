@@ -12,6 +12,7 @@ import (
 // HeaderState holds state for header search and controls.
 type HeaderState struct {
 	Immersive          bool
+	ImmersiveExtra     func()
 	SearchQuery        *ui.Signal[string]
 	SearchHistory      func() []string
 	ClearSearchHistory func()
@@ -36,39 +37,31 @@ type AccountChip struct {
 	VipLabel string
 }
 
-// windowButtonHover is the color the window buttons take under the pointer:
-// the hover color, a little brighter, as it shows on the header, which is
-// darker than the panels the other buttons live on.
-func windowButtonHover(th *theme.Theme) s.Color {
-	return th.HoverBg.Mix(th.TextMain, 0.10)
-}
-
-// windowButtonPlate is the color of the round plate the window buttons sit
-// on. It is a light grey in both themes, as the buttons of the original
-// project are.
-func windowButtonPlate(th *theme.Theme) s.Color {
-	return th.ActiveBg
-}
-
-// windowButtonGlyph is the color of the glyph of a window button. It is
-// dark on the light plate of the light theme, and light on the plate of the
-// dark theme.
+// windowButtonGlyph is the quiet resting color of top-bar control icons.
 func windowButtonGlyph(th *theme.Theme) s.Color {
 	return th.TextSub
 }
 
-// windowButtonStyle plates a window button: a quiet plate at rest, a
-// brighter one under the pointer, and the deepest one while it is held.
+// windowButtonStyle keeps window controls quiet and borderless at rest,
+// surfacing a soft circular hover plate and deeper press state.
 func windowButtonStyle(th *theme.Theme) s.Attr {
 	return s.Of(
-		s.Background(windowButtonPlate(th)),
-		s.Hover(s.Background(windowButtonHover(th))),
+		s.Background(s.Transparent),
+		s.Hover(s.Background(th.HoverBg)),
 		s.Pressed(s.Background(th.ActiveBg)),
 	)
 }
 
+func windowCloseButtonStyle(th *theme.Theme) s.Attr {
+	return s.Of(
+		s.Background(s.Transparent),
+		s.Hover(s.Background(th.Danger)),
+		s.Pressed(s.Background(th.Danger.Mix(s.Hex("#000000"), 0.15))),
+	)
+}
+
 // windowButtonSize is the diameter of the round plate of a window button.
-const windowButtonSize = 26
+const windowButtonSize = 28
 
 // RenderHeader renders the modern native MyGo top bar.
 func RenderHeader(
@@ -107,35 +100,105 @@ func RenderHeader(
 	}
 
 	buttonSize, glyphSize := float32(windowButtonSize), float32(13)
+	renderWindowControls := func() {
+		winBtnAnim := ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Colors: true})
+		glyphStyle := s.Of(s.Width(glyphSize), s.Height(glyphSize), s.TextColor(windowButtonGlyph(th)), s.GroupHover(s.TextColor(th.TextMain)))
+		closeGlyphStyle := s.Of(s.Width(glyphSize), s.Height(glyphSize), s.TextColor(windowButtonGlyph(th)), s.GroupHover(s.TextColor(s.Hex("#ffffff"))))
+
+		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+			minBtn := ui.ButtonBase().Key("hdr_min_btn").Group().
+				Style(s.Width(buttonSize), s.Height(buttonSize), s.Radius(buttonSize/2), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), windowButtonStyle(th), winBtnAnim).
+				Label("最小化")
+			Scales(minBtn, 1, 0.9)
+			minBtn.Children(func() {
+				ui.Icon(icons.WindowMinimize).Style(glyphStyle)
+			})
+			minBtn.OnClick(func() {
+				if onMinClick != nil {
+					onMinClick()
+				}
+			})
+
+			maxBtn := ui.ButtonBase().Key("hdr_max_btn").Group().
+				Style(s.Width(buttonSize), s.Height(buttonSize), s.Radius(buttonSize/2), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), windowButtonStyle(th), winBtnAnim).
+				Label(func() string {
+					if state.Maximized != nil && state.Maximized.Get() {
+						return "还原"
+					}
+					return "最大化"
+				})
+			Scales(maxBtn, 1, 0.9)
+			maxBtn.Children(func() {
+				ui.Icon(func() *ui.SVG {
+					if state.Maximized != nil && state.Maximized.Get() {
+						return icons.WindowRestore
+					}
+					return icons.WindowMaximize
+				}).Style(glyphStyle)
+			})
+			maxBtn.OnClick(func() {
+				if onMaxClick != nil {
+					onMaxClick()
+				}
+			})
+
+			closeBtn := ui.ButtonBase().Key("hdr_close_btn").Group().
+				Style(s.Width(buttonSize), s.Height(buttonSize), s.Radius(buttonSize/2), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), windowCloseButtonStyle(th), winBtnAnim).
+				Label("关闭")
+			Scales(closeBtn, 1, 0.9)
+			closeBtn.Children(func() {
+				ui.Icon(icons.WindowClose).Style(closeGlyphStyle)
+			})
+			closeBtn.OnClick(func() {
+				if onCloseClick != nil {
+					onCloseClick()
+				}
+			})
+		})
+	}
+
 	header.Children(func() {
 		if state.Immersive {
-			collapse := ui.ButtonBase().Key("lyric_collapse").Label("收起歌词").
-				Style(s.Width(48), s.Height(48), s.Radius(24), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer))
+			winBtnAnim := ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Colors: true})
+			collapse := ui.ButtonBase().Key("lyric_collapse").Group().Label("收起歌词").Tooltip("收起 (Esc)").
+				Style(
+					s.Width(34), s.Height(34), s.Radius(theme.RadiusPill),
+					windowButtonStyle(th), winBtnAnim,
+					s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+				)
+			Scales(collapse, 1, 0.92)
 			collapse.Children(func() {
-				ui.Icon(icons.ChevronDown).Style(s.Width(36), s.Height(36), s.TextColor(th.TextSub))
+				ui.Icon(icons.ChevronDown).Style(s.Width(18), s.Height(18), s.TextColor(th.TextSub), s.GroupHover(s.TextColor(th.TextMain)))
 			})
 			collapse.OnClick(func() {
 				if onBack != nil {
 					onBack()
 				}
 			})
+			ui.Spacer()
+			ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
+				if state.ImmersiveExtra != nil {
+					state.ImmersiveExtra()
+				}
+				renderWindowControls()
+			})
 			return
 		}
 
-		// Navigation Back / Forward Buttons with clean SVG icons
-		ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-			backBtn := ui.ButtonBase().Key("nav_back").
+		// Navigation Back / Forward Buttons — borderless at rest, soft hover glow.
+		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
+			backBtn := ui.ButtonBase().Key("nav_back").Group().
 				Disabled(func() bool {
 					if state.DataVer != nil {
 						_ = state.DataVer.Get()
 					}
 					return onBack == nil || (state.CanGoBack != nil && !state.CanGoBack())
 				}).
-				Style(s.Width(32), s.Height(32), s.Radius(16), s.Background(th.PanelBg), s.BorderWidth(1), s.BorderColor(th.Border), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
+				Style(s.Width(34), s.Height(34), s.Radius(theme.RadiusPill), s.Background(s.Transparent), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
 				Label("后退").
 				Tooltip("后退").
 				Children(func() {
-					ui.Icon(icons.ChevronLeft).Style(s.Width(14), s.Height(14), s.TextColor(th.TextMain))
+					ui.Icon(icons.ChevronLeft).Style(s.Width(16), s.Height(16), s.TextColor(th.TextSub), s.GroupHover(s.TextColor(th.TextMain)))
 				}).
 				OnClick(func() {
 					if onBack != nil {
@@ -146,12 +209,12 @@ func RenderHeader(
 			Scales(backBtn, 1, 0.94)
 
 			if onForward != nil {
-				fwdBtn := ui.ButtonBase().Key("nav_forward").
-					Style(s.Width(32), s.Height(32), s.Radius(16), s.Background(th.PanelBg), s.BorderWidth(1), s.BorderColor(th.Border), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
+				fwdBtn := ui.ButtonBase().Key("nav_forward").Group().
+					Style(s.Width(34), s.Height(34), s.Radius(theme.RadiusPill), s.Background(s.Transparent), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
 					Label("前进").
 					Tooltip("前进").
 					Children(func() {
-						ui.Icon(icons.ChevronRight).Style(s.Width(14), s.Height(14), s.TextColor(th.TextMain))
+						ui.Icon(icons.ChevronRight).Style(s.Width(16), s.Height(16), s.TextColor(th.TextSub), s.GroupHover(s.TextColor(th.TextMain)))
 					}).
 					OnClick(func() {
 						onForward()
@@ -161,13 +224,13 @@ func RenderHeader(
 			}
 		})
 
-		ui.Box().Style(s.Width(16), s.NoShrink(true))
+		ui.Box().Style(s.Width(theme.Space12), s.NoShrink(true))
 
 		searchPlate := ui.Row().Label("全局搜索框").Style(
-			s.Width(280), s.MinWidth(130), s.Shrink(1), s.Height(38), s.Radius(19),
-			s.Background(th.CardBg), s.BorderWidth(1), s.BorderColor(th.Border),
-			s.FocusWithin(s.BorderColor(th.Primary)),
-			s.Padding(0, 14), s.Gap(8), s.Align(s.Center),
+			s.Width(300), s.MinWidth(140), s.Shrink(1), s.Height(36), s.Radius(theme.RadiusPill),
+			s.Background(th.HoverBg), s.BorderWidth(1), s.BorderColor(s.Transparent),
+			s.FocusWithin(s.BorderColor(th.Primary.Alpha(0.45))),
+			s.Padding(0, 14), s.Gap(theme.Space8), s.Align(s.Center),
 		)
 		searchPlate.Children(func() {
 			ui.Icon(icons.Search).Style(s.Width(14), s.Height(14), s.NoShrink(true), s.TextColor(th.TextMuted))
@@ -206,14 +269,14 @@ func RenderHeader(
 			}
 			chip := ui.ButtonBase().Key("header_account").Label("账号："+acct.Nickname).
 				Style(
-					s.Height(30), s.NoShrink(true), s.Radius(15), s.Padding(0, 6),
+					s.Height(32), s.NoShrink(true), s.Radius(theme.RadiusPill), s.Padding(0, 11, 0, 6),
 					s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(th.HoverBg)),
+					s.Hover(s.Background(th.ActiveBg)),
 					s.Dynamic(func() s.Attr {
 						if accountMenuOpen != nil && accountMenuOpen.Get() {
-							return s.Background(th.HoverBg)
+							return s.Background(th.ActiveBg)
 						}
-						return s.Of(s.Background(th.PanelBg), s.BorderWidth(1), s.BorderColor(th.Border))
+						return s.Background(th.HoverBg)
 					}),
 				).Tooltip(acct.Platform)
 			chip.Children(func() {
@@ -260,7 +323,7 @@ func RenderHeader(
 			ui.Box().Style(s.Width(10), s.NoShrink(true))
 		})
 
-		settings := ui.ButtonBase().Key("header_settings").Label("偏好设置").
+		settings := ui.ButtonBase().Key("header_settings").Group().Label("偏好设置").
 			Style(
 				s.Width(32), s.Height(32), s.NoShrink(true), s.Radius(16),
 				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
@@ -270,18 +333,18 @@ func RenderHeader(
 					if state.SettingsActive != nil && state.SettingsActive() {
 						return s.Background(th.ActiveBg)
 					}
-					return s.Attr{}
+					return s.Background(s.Transparent)
 				}),
 			).Tooltip("偏好设置")
 		Scales(settings, 1, 0.94)
 		settings.Children(func() {
 			ui.Icon(icons.Settings).Style(
-				s.Width(18), s.Height(18),
+				s.Width(17), s.Height(17),
 				s.Dynamic(func() s.Attr {
 					if state.SettingsActive != nil && state.SettingsActive() {
-						return s.TextColor(th.PrimaryText())
+						return s.TextColor(th.TextMain)
 					}
-					return s.TextColor(th.TextMain)
+					return s.Of(s.TextColor(th.TextSub), s.GroupHover(s.TextColor(th.TextMain)))
 				}),
 			)
 		})
@@ -290,62 +353,10 @@ func RenderHeader(
 				onSettingsClick()
 			}
 		})
-		ui.Box().Style(s.Width(16), s.NoShrink(true))
+		ui.Box().Style(s.Width(14), s.NoShrink(true))
 
 		// 3. Right: Window Controls
-		winBtnAnim := ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Colors: true})
-		glyphStyle := s.Of(s.Width(glyphSize), s.Height(glyphSize), s.TextColor(windowButtonGlyph(th)), s.GroupHover(s.TextColor(th.TextMain)))
-
-		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-			minBtn := ui.ButtonBase().Key("hdr_min_btn").Group().
-				Style(s.Width(buttonSize), s.Height(buttonSize), s.Radius(buttonSize/2), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), windowButtonStyle(th), winBtnAnim).
-				Label("最小化")
-			Scales(minBtn, 1, 0.9)
-			minBtn.Children(func() {
-				ui.Icon(icons.WindowMinimize).Style(glyphStyle)
-			})
-			minBtn.OnClick(func() {
-				if onMinClick != nil {
-					onMinClick()
-				}
-			})
-
-			maxBtn := ui.ButtonBase().Key("hdr_max_btn").Group().
-				Style(s.Width(buttonSize), s.Height(buttonSize), s.Radius(buttonSize/2), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), windowButtonStyle(th), winBtnAnim).
-				Label(func() string {
-					if state.Maximized != nil && state.Maximized.Get() {
-						return "还原"
-					}
-					return "最大化"
-				})
-			Scales(maxBtn, 1, 0.9)
-			maxBtn.Children(func() {
-				ui.Icon(func() *ui.SVG {
-					if state.Maximized != nil && state.Maximized.Get() {
-						return icons.WindowRestore
-					}
-					return icons.WindowMaximize
-				}).Style(glyphStyle)
-			})
-			maxBtn.OnClick(func() {
-				if onMaxClick != nil {
-					onMaxClick()
-				}
-			})
-
-			closeBtn := ui.ButtonBase().Key("hdr_close_btn").Group().
-				Style(s.Width(buttonSize), s.Height(buttonSize), s.Radius(buttonSize/2), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), windowButtonStyle(th), winBtnAnim).
-				Label("关闭")
-			Scales(closeBtn, 1, 0.9)
-			closeBtn.Children(func() {
-				ui.Icon(icons.WindowClose).Style(glyphStyle)
-			})
-			closeBtn.OnClick(func() {
-				if onCloseClick != nil {
-					onCloseClick()
-				}
-			})
-		})
+		renderWindowControls()
 	})
 }
 

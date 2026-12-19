@@ -169,28 +169,94 @@ func RenderSettings(
 					case 0:
 						// Tab 0: Theme
 						ui.ScrollView().Key("settings_scroll_0").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Gap(16)).Children(func() {
-							components.SectionHeader(th, "主题风格")
+							components.SectionHeader(th, "主题外观")
 							modeSig := ui.NewSignal(currentThemeMode(cfg))
+							type themeOption struct {
+								mode, title, desc string
+								swatches          []style.Color
+							}
+							options := []themeOption{
+								{
+									mode:  "dark",
+									title: "暗夜听音室",
+									desc:  "柔和暖黑画布与象牙白文字，夜晚长时间听歌更护眼。",
+									swatches: []style.Color{
+										style.Hex("#101012"), style.Hex("#19191B"), style.Hex("#252529"),
+										style.Hex("#F7F4EF"), style.Hex("#E64468"), style.Hex("#E66121"),
+									},
+								},
+								{
+									mode:  "light",
+									title: "暖白纸感",
+									desc:  "温润柔和的浅色纸张观感，日间浏览清爽自然。",
+									swatches: []style.Color{
+										style.Hex("#F7F4EF"), style.Hex("#EFEAE2"), style.Hex("#FFFFFF"),
+										style.Hex("#101012"), style.Hex("#E64468"),
+									},
+								},
+							}
+							if cfg.CustomTheme != nil {
+								options = append(options, themeOption{
+									mode:  "custom",
+									title: "自定义主题",
+									desc:  "沿用已保存的自定义配色方案。",
+									swatches: []style.Color{
+										th.Background, th.CardBg, th.Primary, th.TextMain,
+									},
+								})
+							}
 							ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(16)).Children(func() {
-								options := []struct{ mode, label string }{{"light", "浅色模式"}, {"dark", "深色模式"}}
-								if cfg.CustomTheme != nil {
-									options = append(options, struct{ mode, label string }{"custom", "自定义主题"})
-								}
 								for _, option := range options {
 									opt := option
-									choiceButton(opt.label, func() bool { return modeSig.Get() == opt.mode }).
-										Key("theme_mode_"+opt.mode).
-										Style(style.Height(36), style.Radius(10)).
-										OnClick(func() {
-											if modeSig.Peek() == opt.mode {
-												return
-											}
-											modeSig.Set(opt.mode)
-											_ = configMgr.UpdateAsync(func(config *store.AppConfig) { config.SelectTheme(opt.mode) })
-											if onThemeChange != nil {
-												onThemeChange()
+									active := func() bool { return modeSig.Get() == opt.mode }
+									card := ui.ButtonBase().Key("theme_mode_"+opt.mode).Label(opt.title).
+										Style(
+											style.Width(280), style.Padding(18), style.Radius(theme.RadiusLg),
+											style.Direction(style.Vertical), style.Gap(12), style.Align(style.Start),
+											style.Background(th.CardBg), style.BorderWidth(1),
+											style.Hover(style.Background(th.HoverBg)),
+											style.Cursor(style.CursorPointer),
+											style.Dynamic(func() style.Attr {
+												if active() {
+													return style.BorderColor(th.Primary)
+												}
+												return style.BorderColor(th.Border)
+											}),
+										)
+									card.Children(func() {
+										ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+											ui.Text(opt.title).Style(style.FontSize(15), style.FontWeight(style.Semibold), style.TextColor(th.TextMain))
+											ui.Spacer()
+											ui.Show(active, func() {
+												ui.Text("使用中").Style(
+													style.FontSize(11), style.FontWeight(style.Semibold),
+													style.TextColor(th.OnPrimary()),
+													style.Background(th.Primary),
+													style.Radius(theme.RadiusPill),
+													style.Padding(2, 8),
+												)
+											})
+										})
+										ui.Text(opt.desc).Style(style.Width(style.Fill), style.FontSize(12.5), style.LineHeight(1.45), style.TextColor(th.TextSub))
+										ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+											for _, sw := range opt.swatches {
+												ui.Box().Style(
+													style.Width(24), style.Height(24), style.Radius(theme.RadiusSm),
+													style.Background(sw), style.BorderWidth(1), style.BorderColor(th.Border),
+												)
 											}
 										})
+									})
+									card.OnClick(func() {
+										if modeSig.Peek() == opt.mode {
+											return
+										}
+										modeSig.Set(opt.mode)
+										_ = configMgr.UpdateAsync(func(config *store.AppConfig) { config.SelectTheme(opt.mode) })
+										if onThemeChange != nil {
+											onThemeChange()
+										}
+									})
 								}
 							})
 							ui.Text("主题切换会立刻生效，无需重启应用").Style(style.FontSize(12), style.TextColor(th.TextMuted))
@@ -313,11 +379,11 @@ func RenderSettings(
 							})
 							ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(12), style.Align(style.Center)).Children(func() {
 								ui.Text("下一首 / 上一首").Style(style.FontSize(13), style.TextColor(th.TextSub), style.Width(110))
-								ui.Text(cfg.Hotkeys.NextTrack + " / " + cfg.Hotkeys.PrevTrack).Style(style.FontSize(13), style.TextColor(th.TextMain))
+								ui.Text(cfg.Hotkeys.NextTrack+" / "+cfg.Hotkeys.PrevTrack).Style(style.FontSize(13), style.TextColor(th.TextMain))
 							})
 							ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(12), style.Align(style.Center)).Children(func() {
 								ui.Text("音量增减").Style(style.FontSize(13), style.TextColor(th.TextSub), style.Width(110))
-								ui.Text(cfg.Hotkeys.VolumeUp + " / " + cfg.Hotkeys.VolumeDown).Style(style.FontSize(13), style.TextColor(th.TextMain))
+								ui.Text(cfg.Hotkeys.VolumeUp+" / "+cfg.Hotkeys.VolumeDown).Style(style.FontSize(13), style.TextColor(th.TextMain))
 							})
 						})
 

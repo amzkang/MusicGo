@@ -203,7 +203,7 @@ func RenderPlayerBar(
 			style.NoShrink(true), style.BorderWidth(0), style.BorderColor(th.Border),
 		)
 	if !state.ShowLyrics {
-		bar.Draw(func(p *ui.Painter, r ui.Rect) { DrawGlass(p, r, th, th.PlayBarBg) })
+		bar.Draw(func(p *ui.Painter, r ui.Rect) { DrawGlassTop(p, r, th, th.PlayBarBg) })
 	}
 
 	bar.Children(func() {
@@ -599,7 +599,7 @@ func RenderPlayerBar(
 						// Desktop Lyrics Toggle Button
 						lrcBtn := ui.ButtonBase().Key("pb_btn_lyric").
 							Label("pb_btn_lyric").
-							Style(style.Width(28), style.Height(28), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), colorAnim).
+							Style(style.Width(32), style.Height(32), style.Radius(theme.RadiusPill), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), colorAnim).
 							Tooltip("桌面悬浮歌词")
 						HoverLights(lrcBtn, th)
 						Scales(lrcBtn, 1, 0.9)
@@ -607,10 +607,10 @@ func RenderPlayerBar(
 							if state.DesktopLyricsVisible.Get() {
 								return th.PrimaryText()
 							}
-							return th.TextMain
+							return th.TextSub
 						}, anim.Quick)
 						lrcBtn.Children(func() {
-							ui.Text("词").Style(style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(lrcCol.Get))
+							ui.Text("词").Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(lrcCol.Get))
 						})
 						lrcBtn.OnClick(func() {
 							if onToggleDesktopLyric != nil {
@@ -621,13 +621,13 @@ func RenderPlayerBar(
 						// Queue Drawer Button & Popover
 						queueBtn := ui.ButtonBase().Key("pb_btn_queue").Label("播放队列").
 							Style(
-								style.Width(32), style.Height(32), style.Radius(8),
+								style.Width(32), style.Height(32), style.Radius(theme.RadiusPill),
 								style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer),
 								style.Hover(style.Background(th.HoverBg)),
 								style.Pressed(style.Background(th.ActiveBg)),
 								style.Dynamic(func() style.Attr {
 									if state.Queue.Open.Get() {
-										return style.Background(th.HoverBg)
+										return style.Background(th.ActiveBg)
 									}
 									return style.Attr{}
 								}),

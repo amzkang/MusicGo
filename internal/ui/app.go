@@ -653,7 +653,6 @@ func (app *App) View() {
 				ui.Show(func() bool {
 					return app.lyricMoving.Get() || app.ShowFullScreenLyric.Get()
 				}, func() {
-					lyricTheme := th.ForLyrics()
 					sigs := app.signals()
 					ui.Box().Label("歌词整页").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 						components.RenderLyricBackdrop(th, app.Player.CurrentSong, app.Images.GetBackdrop, &app.lyricBackdrop, sigs)
@@ -667,50 +666,6 @@ func (app *App) View() {
 								})
 							})
 							app.renderPlayerBar(th, true)
-						})
-
-						button := ui.ButtonBase().Key("lyric_size_toggle").
-							Label(func() string {
-								if app.largeLyric.Get() {
-									return "标准歌词"
-								}
-								return "大字歌词"
-							}).
-							Tooltip(func() string {
-								if app.largeLyric.Get() {
-									return "标准歌词"
-								}
-								return "大字歌词"
-							}).
-							Style(
-								style.Position(style.Absolute), style.Top(20), style.Right(24),
-								style.Height(32), style.Padding(0, 12), style.Radius(16),
-								style.Background(lyricTheme.CardBg),
-								style.Hover(style.Background(lyricTheme.HoverBg)),
-								style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer),
-							)
-						button.Children(func() {
-							ui.Row().Style(style.Align(style.End), style.Gap(3)).Children(func() {
-								ui.Text("大").Style(style.FontSize(19), style.TextColor(func() style.Color {
-									if app.largeLyric.Get() {
-										return lyricTheme.TextMain
-									}
-									return lyricTheme.TextMuted
-								}))
-								ui.Text("小").Style(style.FontSize(13), style.TextColor(func() style.Color {
-									if app.largeLyric.Get() {
-										return lyricTheme.TextMuted
-									}
-									return lyricTheme.TextMain
-								}))
-							})
-						})
-						button.OnClick(func() {
-							next := !app.largeLyric.Peek()
-							if next {
-								app.largeLyricState = components.LargeLyricState{}
-							}
-							app.largeLyric.Set(next)
 						})
 					})
 				})
@@ -857,6 +812,51 @@ func (app *App) renderHeader(th *theme.Theme, immersive bool) {
 	hdrTheme := th
 	if immersive {
 		hdrTheme = th.ForLyrics()
+		headerState.ImmersiveExtra = func() {
+			button := ui.ButtonBase().Key("lyric_size_toggle").Group().
+				Label(func() string {
+					if app.largeLyric.Get() {
+						return "标准歌词"
+					}
+					return "大字模式"
+				}).
+				Tooltip(func() string {
+					if app.largeLyric.Get() {
+						return "切换标准歌词"
+					}
+					return "切换大字模式"
+				}).
+				Style(
+					style.Height(30), style.Padding(0, 12), style.Radius(theme.RadiusPill),
+					style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(hdrTheme.HoverBg)),
+					style.Pressed(style.Background(hdrTheme.ActiveBg)),
+					style.Dynamic(func() style.Attr {
+						if app.largeLyric.Get() {
+							return style.Background(hdrTheme.HoverBg)
+						}
+						return style.Background(style.Transparent)
+					}),
+				)
+			button.Children(func() {
+				ui.Text("大字模式").Style(
+					style.FontSize(12.5),
+					style.Dynamic(func() style.Attr {
+						if app.largeLyric.Get() {
+							return style.Of(style.FontWeight(style.Semibold), style.TextColor(hdrTheme.TextMain))
+						}
+						return style.Of(style.FontWeight(style.Medium), style.TextColor(hdrTheme.TextSub), style.GroupHover(style.TextColor(hdrTheme.TextMain)))
+					}),
+				)
+			})
+			button.OnClick(func() {
+				next := !app.largeLyric.Peek()
+				if next {
+					app.largeLyricState = components.LargeLyricState{}
+				}
+				app.largeLyric.Set(next)
+			})
+		}
 	}
 
 	accountChipFn := func() *components.AccountChip {

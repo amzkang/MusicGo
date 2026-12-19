@@ -13,39 +13,43 @@ import (
 	"musicgo/internal/ui/theme"
 )
 
-// sidebarItem builds a navigation item whose background follows the
-// pointer and the selection smoothly.
+// sidebarItem builds a Suno-style pill navigation item: active rows invert to
+// the warm ivory/near-black primary pill; inactive rows stay quiet until hover.
 func sidebarItem(th *theme.Theme, selected *ui.Signal[string], id string, icon *ui.SVG, label string) ui.Element {
 	c := ui.Current()
 	var item ui.Element
 	ui.Themed(func() *ui.Theme {
 		nativeTheme := c.Theme()
-		color := th.TextMain
+		color := th.TextSub
 		if selected.Get() == id {
-			color = th.PrimaryText()
+			color = th.OnPrimary()
 		}
 		itemTheme := *nativeTheme
 		itemTheme.Accent, itemTheme.AccentText = color, color
 		itemTheme.Text = color
 		itemTheme.SurfaceHover = th.HoverBg
-		itemTheme.SurfacePressed = th.SelectedBg()
+		itemTheme.SurfacePressed = th.ActiveBg
 		return &itemTheme
 	}).Style(s.Background(s.Transparent), s.Width(s.Fill), s.NoShrink(true)).Children(func() {
 		item = ui.SidebarItem(id, icon, label).Style(
 			s.Cursor(s.CursorPointer),
+			s.Radius(theme.RadiusPill),
+			s.Padding(8, 14),
 			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Colors: true}),
 			s.Dynamic(func() s.Attr {
 				if selected.Get() == id {
 					return s.Of(
-						s.TextColor(th.PrimaryText()),
-						s.Background(th.SelectedBg()),
-						s.Hover(s.Background(th.SelectedBg())),
+						s.TextColor(th.OnPrimary()),
+						s.FontWeight(s.Semibold),
+						s.Background(th.Primary),
+						s.Hover(s.Background(th.PrimaryState(0.06))),
 					)
 				}
 				return s.Of(
-					s.TextColor(th.TextMain),
+					s.TextColor(th.TextSub),
+					s.FontWeight(s.Medium),
 					s.Background(s.Transparent),
-					s.Hover(s.Background(th.HoverBg)),
+					s.Hover(s.Of(s.Background(th.HoverBg), s.TextColor(th.TextMain))),
 				)
 			}),
 		)
@@ -92,18 +96,23 @@ func RenderSidebar(
 		}
 	})
 
+	dividerCol := s.RGBA(16, 16, 18, 0.06)
+	if th.IsDark() {
+		dividerCol = s.RGBA(255, 255, 255, 0.05)
+	}
+
 	ui.Column().
-		Style(s.Width(SidebarWidth), s.NoShrink(true), s.Height(s.Fill), s.Background(SidebarSurface(th)), s.BorderColor(th.Border), s.BorderWidth(0, 1, 0, 0)).
+		Style(s.Width(SidebarWidth), s.NoShrink(true), s.Height(s.Fill), s.Background(SidebarSurface(th)), s.BorderColor(dividerCol), s.BorderWidth(0, 1, 0, 0)).
 		Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Height(72), s.Padding(0, 24), s.Align(s.Center), s.Gap(10)).DragWindow().Children(func() {
-				ui.Image(icons.Logo).Fit(ui.Contain).Label("MusicGo 标志").Style(s.Width(36), s.Height(36))
-				ui.Text("MusicGo").Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(th.TextMain))
+			ui.Row().Style(s.Width(s.Fill), s.Height(72), s.Padding(0, 20), s.Align(s.Center), s.Gap(10)).DragWindow().Children(func() {
+				ui.Image(icons.Logo).Fit(ui.Contain).Label("MusicGo 标志").Style(s.Width(32), s.Height(32))
+				ui.Text("MusicGo").Style(s.FontSize(17), s.FontWeight(s.Semibold), s.TextColor(th.TextMain), s.LetterSpacing(-0.2))
 			})
 			ui.Themed(func() *ui.Theme {
 				sidebarTheme := *c.Theme()
 				sidebarTheme.Surface = SidebarSurface(th)
 				sidebarTheme.SurfaceHover = th.HoverBg
-				sidebarTheme.SurfacePressed = th.SelectedBg()
+				sidebarTheme.SurfacePressed = th.ActiveBg
 				return &sidebarTheme
 			}).Style(s.Background(s.Transparent), s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 				ui.Sidebar(sidebarNav, func() {
@@ -145,28 +154,88 @@ func RenderSidebar(
 						if st != nil {
 							playlists, _ = st.ListPlaylists()
 						}
-						if len(playlists) == 0 {
+						if len(playlists) == 0 && onCreatePlaylist == nil {
 							return
 						}
-						ui.SidebarSection("自建歌单", nil, func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(2), s.Padding(8, 0, 2, 0)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Padding(2, 12), s.Align(s.Center)).Children(func() {
+								ui.Text("自建歌单").Style(s.FontSize(theme.TextXS), s.FontWeight(s.Semibold), s.TextColor(th.TextMuted), s.LetterSpacing(0.4))
+								ui.Spacer()
+								if onCreatePlaylist != nil {
+									addBtn := ui.ButtonBase().Key("sb_create_playlist").Label("新建歌单").Tooltip("新建歌单").
+										Style(
+											s.Width(22), s.Height(22), s.Radius(theme.RadiusSm),
+											s.Align(s.Center), s.Justify(s.Center),
+											s.Cursor(s.CursorPointer),
+											s.Hover(s.Background(th.HoverBg)),
+											s.Pressed(s.Background(th.ActiveBg)),
+										)
+									addBtn.Children(func() {
+										ui.Icon(icons.Plus).Style(s.Width(13), s.Height(13), s.TextColor(th.TextMuted))
+									})
+									addBtn.OnClick(onCreatePlaylist)
+								}
+							})
 							for _, pl := range playlists {
 								currPl := pl
 								title := currPl.Title
-								if len([]rune(title)) > 10 {
-									title = string([]rune(title)[:9]) + "..."
+								if len([]rune(title)) > 11 {
+									title = string([]rune(title)[:10]) + "…"
 								}
 								sidebarItem(th, sidebarNav, "pl_"+currPl.ID, icons.Note, title)
 							}
 						})
 					})
+				}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(theme.Space8, theme.Space12, theme.Space8, theme.Space12))
+			})
 
-					// 4. 扩展中心
-					ui.SidebarSection("扩展中心", nil, func() {
-						sidebarItem(th, sidebarNav, "plugins", icons.Plugin, "插件管理")
+			// Bottom-pinned Plugin Management utility entry above the player bar.
+			ui.Column().Style(
+				s.Width(s.Fill), s.NoShrink(true),
+				s.BorderColor(dividerCol), s.BorderWidth(1, 0, 0, 0),
+				s.Dynamic(func() s.Attr {
+					return s.Padding(theme.Space8, theme.Space12, PlayerBarHeight()+theme.Space8, theme.Space12)
+				}),
+			).Children(func() {
+				isPlugins := func() bool { return selectedNav.Get() == "plugins" }
+				pluginBtn := ui.ButtonBase().Key("sb_plugins_footer").Label("插件管理").Tooltip("插件管理").
+					Style(
+						s.Width(s.Fill), s.Height(38), s.Radius(theme.RadiusPill),
+						s.Padding(0, 14),
+						s.Align(s.Center), s.Justify(s.Start), s.Cursor(s.CursorPointer),
+						ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Colors: true}),
+						s.Dynamic(func() s.Attr {
+							if isPlugins() {
+								return s.Of(s.Background(th.Primary), s.Hover(s.Background(th.PrimaryState(0.06))))
+							}
+							return s.Of(s.Background(s.Transparent), s.Hover(s.Background(th.HoverBg)))
+						}),
+					)
+				pluginBtn.Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(11)).Children(func() {
+						ui.Icon(icons.Plugin).Style(
+							s.Width(16), s.Height(16),
+							s.TextColor(func() s.Color {
+								if isPlugins() {
+									return th.OnPrimary()
+								}
+								return th.TextSub
+							}),
+						)
+						ui.Text("插件管理").Style(
+							s.FontSize(theme.TextSub),
+							s.Dynamic(func() s.Attr {
+								if isPlugins() {
+									return s.Of(s.FontWeight(s.Semibold), s.TextColor(th.OnPrimary()))
+								}
+								return s.Of(s.FontWeight(s.Medium), s.TextColor(th.TextSub))
+							}),
+						)
 					})
-				}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Dynamic(func() s.Attr {
-					return s.Padding(10, 10, PlayerBarHeight()+10, 10)
-				}))
+				})
+				pluginBtn.OnClick(func() {
+					selectedNav.Set("plugins")
+				})
 			})
 		})
 }

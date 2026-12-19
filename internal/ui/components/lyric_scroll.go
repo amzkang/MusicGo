@@ -19,14 +19,14 @@ func renderScrollableLyrics(
 	lyricTick *ui.Signal[uint64],
 ) {
 	c := ui.Current()
-	const fontSize = 30
-	white := s.Hex("#ffffff")
+	const fontSize = 28
+	ivory := s.Hex("#F7F4EF")
 
 	pane := ui.Box().Key(parsed).Label("同步歌词").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip))
 	if parsed == nil || len(parsed.Lines) == 0 {
 		pane.Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Text("纯音乐，请欣赏").Style(s.FontSize(24), s.FontWeight(700), s.TextColor(white.Alpha(0.4)))
+				ui.Text("纯音乐，请欣赏").Style(s.FontSize(22), s.FontWeight(s.Medium), s.TextColor(ivory.Alpha(0.42)))
 			})
 		})
 		return
@@ -115,8 +115,8 @@ func renderScrollableLyrics(
 							s.Direction(s.Vertical), s.Width(s.Fill), s.NoShrink(true),
 							s.Padding(10, 12), s.Gap(6), s.Align(s.Start), s.Radius(12), s.Cursor(s.CursorPointer),
 							s.Origin(0, 0.5),
-							s.Hover(s.Background(white.Alpha(0.06))),
-							s.FocusVisible(s.Background(white.Alpha(0.06))),
+							s.Hover(s.Background(ivory.Alpha(0.06))),
+							s.FocusVisible(s.Background(ivory.Alpha(0.06))),
 							ui.Animate(&ui.Transition{Animation: anim.Lyric, Pose: true, Colors: true}),
 							s.Dynamic(func() s.Attr {
 								if isActive.Get() {
@@ -137,14 +137,14 @@ func renderScrollableLyrics(
 								return s.Of(s.Opacity(0.28), s.Hover(s.Opacity(0.55)))
 							}),
 						).Children(func() {
-							textStyle := s.Of(s.Width(s.Fill), s.TextAlign(s.Start), s.FontSize(fontSize), s.FontWeight(800), s.LineHeight(1.25), s.LetterSpacing(-0.4), s.TextColor(white))
+							textStyle := s.Of(s.Width(s.Fill), s.TextAlign(s.Start), s.FontSize(fontSize), s.FontWeight(s.Semibold), s.LineHeight(1.32), s.LetterSpacing(-0.3), s.TextColor(ivory))
 							if len(line.Words) > 0 {
 								ui.Show(isActive, func() {
 									ui.Spans(func() []ui.Span {
 										pos := currentPos()
 										spans := make([]ui.Span, len(line.Words))
 										for j, word := range line.Words {
-											spans[j] = ui.Span{Text: word.Text, Style: s.TextColor(white.Alpha(0.38 + 0.62*word.Progress(pos)))}
+											spans[j] = ui.Span{Text: word.Text, Style: s.TextColor(ivory.Alpha(0.36 + 0.64*word.Progress(pos)))}
 										}
 										return spans
 									}).Label(line.Text).Style(textStyle)
@@ -155,7 +155,7 @@ func renderScrollableLyrics(
 								ui.Text(line.Text).Style(textStyle)
 							}
 							if line.Translation != "" {
-								ui.Text(line.Translation).Style(s.Width(s.Fill), s.TextAlign(s.Start), s.FontSize(17), s.FontWeight(600), s.TextColor(white.Alpha(0.7)))
+								ui.Text(line.Translation).Style(s.Width(s.Fill), s.TextAlign(s.Start), s.FontSize(15), s.FontWeight(s.Regular), s.TextColor(ivory.Alpha(0.54)))
 							}
 						})
 					})

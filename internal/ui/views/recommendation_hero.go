@@ -30,13 +30,13 @@ func renderRecommendationHero(th *theme.Theme, getBackdrop func() *ui.Bitmap, co
 
 	var currentBackdrop *ui.Bitmap
 	row := ui.Row().Label("推荐音乐").Style(
-		s.Width(s.Fill), s.NoShrink(true), s.Overflow(s.Clip), s.Radius(16), s.Background(th.CardBg), s.Align(s.Center),
+		s.Width(s.Fill), s.NoShrink(true), s.Overflow(s.Clip), s.Radius(theme.RadiusLg), s.Background(th.CardBg), s.BorderWidth(1), s.BorderColor(th.Border), s.Align(s.Center),
 		s.Dynamic(func() s.Attr {
 			m := metrics()
 			return s.Of(s.Height(m.height), s.Padding(0, m.padding), s.Gap(m.gap))
 		}),
 	).Draw(func(p *ui.Painter, r ui.Rect) {
-		components.DrawArtworkBackdrop(p, r, th, currentBackdrop, 16)
+		components.DrawArtworkBackdrop(p, r, th, currentBackdrop, theme.RadiusLg)
 	})
 
 	ui.Effect(func() {

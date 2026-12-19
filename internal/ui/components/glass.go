@@ -39,18 +39,33 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 var glassShader = shader.MustCompile(glassFrag)
 
-// DrawGlass paints a frosted-glass surface over r: the backdrop blurred
-// behind it, tint washed over the blur, and the hairline border that
-// keeps the bar's edge on bright artwork. Content the caller draws as
-// children sits on top.
+// DrawGlass paints a frosted-glass surface over r with a subtle bottom hairline
+// for the top header bar.
 func DrawGlass(p *ui.Painter, r ui.Rect, th *theme.Theme, tint s.Color) {
 	glassShader.Draw(p, r, shader.Options{BackdropBlur: 40})
-	// The tint keeps the bars legible over bright artwork while letting
-	// the blurred backdrop read through as the glass's texture.
-	p.Fill(r, tint.Alpha(0.55), 0)
+	alpha := float32(0.72)
+	if !th.IsDark() {
+		alpha = 0.80
+	}
+	p.Fill(r, tint.Alpha(alpha), 0)
 	if th.IsDark() {
 		p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 1, W: r.W, H: 1}, s.RGBA(255, 255, 255, 0.06), 0)
 	} else {
-		p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 1, W: r.W, H: 1}, s.RGBA(0, 0, 0, 0.08), 0)
+		p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 1, W: r.W, H: 1}, s.RGBA(16, 16, 18, 0.07), 0)
+	}
+}
+
+// DrawGlassTop paints the docked bottom player bar with a crisp 1px top hairline.
+func DrawGlassTop(p *ui.Painter, r ui.Rect, th *theme.Theme, tint s.Color) {
+	glassShader.Draw(p, r, shader.Options{BackdropBlur: 36})
+	alpha := float32(0.88)
+	if !th.IsDark() {
+		alpha = 0.92
+	}
+	p.Fill(r, tint.Alpha(alpha), 0)
+	if th.IsDark() {
+		p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}, s.RGBA(255, 255, 255, 0.08), 0)
+	} else {
+		p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}, s.RGBA(16, 16, 18, 0.08), 0)
 	}
 }

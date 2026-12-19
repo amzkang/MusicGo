@@ -200,8 +200,11 @@ func RenderPersonalized(
 							if needsSeedMemo.Get() {
 								return "先选一位喜欢的歌手"
 							}
-							return "今天，听点喜欢的"
-						}).Style(style.FontSize(titleSize), style.FontWeight(style.Bold), style.TextColor(heroText), style.SingleLine(true), style.Ellipsis("…"))
+							return "私人漫游"
+						}).Style(
+							style.Font(theme.DisplaySerifFont), style.FontSize(titleSize+4), style.FontWeight(style.Regular),
+							style.LetterSpacing(-0.6), style.TextColor(heroText), style.SingleLine(true), style.Ellipsis("…"),
+						)
 
 						ui.Text(func() string {
 							if needsSeedMemo.Get() {
@@ -719,7 +722,7 @@ func (page *PersonalizedPageState) renderSettings(th *theme.Theme, snapMemo *ui.
 				ui.Row().Style(style.Wrap(true), style.Gap(8)).Children(func() {
 					for _, keyword := range []string{"民谣", "摇滚", "纯音乐", "爵士", "电子"} {
 						word := keyword
-						personalTextButton(th, word).Key("personal_kw_"+word).OnClick(func() {
+						personalTextButton(th, word).Key("personal_kw_" + word).OnClick(func() {
 							words := personalKeywords(page.keywords.Peek())
 							found := false
 							for _, v := range words {
