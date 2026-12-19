@@ -135,7 +135,7 @@ MusicGo/                 数据目录
 
 安装 **Go 1.27.3 或更新版本**，具体版本与依赖以 [go.mod](go.mod) 为准。推荐安装 `ffmpeg` 和 `ffprobe` 并加入 `PATH`，以支持更多音频格式和时长探测。
 
-Linux 原生窗口需要 GTK 3，音频输出使用 PulseAudio（或 PipeWire 提供的兼容服务），不可用时回退到 ALSA；托盘图标还需要 `libayatana-appindicator3`。其他平台及系统运行库要求见 [MyGo v0.7.3 文档](https://github.com/egoist/mygo/blob/v0.7.3/docs/README.md)。
+Linux 原生窗口需要 GTK 3，音频输出使用 PulseAudio（或 PipeWire 提供的兼容服务），不可用时回退到 ALSA；托盘图标还需要 `libayatana-appindicator3`。其他平台及系统运行库要求见 [MyGo v1.0.0-beta.14 文档](https://github.com/egoist/mygo/blob/v1.0.0-beta.14/docs/README.md)。
 
 <details open>
 <summary><strong>Linux / macOS</strong></summary>
