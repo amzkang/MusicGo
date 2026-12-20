@@ -77,7 +77,7 @@ musicgo/
 | 网络流 | `HTTPStreamer`（`io.ReadSeekCloser`） | 支持自定义 Header 与 HTTP Range 拖拽 |
 | 存储 | `modernc.org/sqlite` | **纯 Go，无 CGO** |
 
-### 4. 平台层 MyGo v0.7.3（Go 1.27.3）
+### 4. 平台层 MyGo v1.0.0-beta.14（Go 1.27.3）
 
 通过 **purego** 调用系统原生接口，**不使用 cgo**，`CGO_ENABLED=0` 也能编译。
 

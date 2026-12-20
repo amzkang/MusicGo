@@ -503,7 +503,7 @@ func renderPluginCard(th *theme.Theme, state *PluginManagerViewState, meta plugi
 				ui.Text("v"+version).Style(style.FontSize(11), style.TextColor(th.TextMuted), style.MaxWidth(85), style.SingleLine(true), style.Ellipsis("…"))
 			}
 			ui.Spacer()
-			components.Button("测试音源").Key("test_"+name).Style(style.Padding(0, 12)).OnClick(func() {
+			components.Button("测试音源").Key("test_" + name).Style(style.Padding(0, 12)).OnClick(func() {
 				if pm == nil {
 					return
 				}
@@ -534,7 +534,7 @@ func renderPluginCard(th *theme.Theme, state *PluginManagerViewState, meta plugi
 					}
 				})
 				if loginMsg != "" && configMgr != nil && pm.SupportsAccountData(name) {
-					components.Button("使用账号").Key("use_account_"+name).Style(style.Padding(0, 12)).OnClick(func() {
+					components.Button("使用账号").Key("use_account_" + name).Style(style.Padding(0, 12)).OnClick(func() {
 						_ = configMgr.UpdateAsync(func(cfg *store.AppConfig) {
 							cfg.AccountPlatform = name
 							cfg.LibraryMode = "account"
