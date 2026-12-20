@@ -168,7 +168,7 @@ func RenderSettings(
 					switch tab {
 					case 0:
 						// Tab 0: Theme
-						ui.ScrollView().Key("settings_scroll_0").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Gap(16)).Children(func() {
+						ui.ScrollView().Scrollbars(false).Key("settings_scroll_0").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Gap(16)).Children(func() {
 							components.SectionHeader(th, "主题外观")
 							modeSig := ui.NewSignal(currentThemeMode(cfg))
 							type themeOption struct {
@@ -264,7 +264,7 @@ func RenderSettings(
 
 					case 1:
 						// Tab 1: Audio
-						ui.ScrollView().Key("settings_scroll_1").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Gap(16)).Children(func() {
+						ui.ScrollView().Scrollbars(false).Key("settings_scroll_1").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Gap(16)).Children(func() {
 							ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 								notifSig := ui.NewSignal(cfg.EnableTrackNotifications)
 								ui.Switch(notifSig, "切歌通知").Key("toggle_track_notifications").
@@ -338,7 +338,7 @@ func RenderSettings(
 
 					case 2:
 						// Tab 2: Keyboard Shortcuts
-						ui.ScrollView().Key("settings_scroll_2").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Gap(16)).Children(func() {
+						ui.ScrollView().Scrollbars(false).Key("settings_scroll_2").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Gap(16)).Children(func() {
 							components.SectionHeader(th, "全局快捷键")
 							ui.Text("开启后，MusicGo 在后台也能响应这些快捷键。Wayland 桌面会弹出确认窗口，这是桌面系统的要求。").Style(style.FontSize(12), style.TextColor(th.TextSub))
 							ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(12), style.Align(style.Center), style.Justify(style.Start)).Children(func() {
@@ -389,7 +389,7 @@ func RenderSettings(
 
 					case 3:
 						// Tab 3: Download Settings
-						ui.ScrollView().Key("settings_scroll_3").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Gap(16)).Children(func() {
+						ui.ScrollView().Scrollbars(false).Key("settings_scroll_3").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Gap(16)).Children(func() {
 							components.SectionHeader(th, "歌曲下载")
 
 							ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(12), style.Align(style.Center)).Children(func() {
@@ -482,7 +482,7 @@ func RenderSettings(
 
 					case 4:
 						// Tab 4: Backup
-						ui.ScrollView().Key("settings_scroll_4").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Gap(16)).Children(func() {
+						ui.ScrollView().Scrollbars(false).Key("settings_scroll_4").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Gap(16)).Children(func() {
 							components.SectionHeader(th, "MusicFree 兼容备份")
 
 							ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(12), style.Align(style.Center)).Children(func() {

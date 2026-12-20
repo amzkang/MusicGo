@@ -159,7 +159,7 @@ func RenderPersonalized(
 			scroll = page.allScroll
 		}
 
-		ui.ScrollView().Key("personalized_scroll_"+viewKey).TrackScroll(scroll).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+		ui.ScrollView().Scrollbars(false).Key("personalized_scroll_"+viewKey).TrackScroll(scroll).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 			ui.Column().Style(
 				style.Width(style.Fill),
 				style.Dynamic(func() style.Attr {
@@ -203,8 +203,8 @@ func RenderPersonalized(
 							}
 							return "私人漫游"
 						}).Style(
-							style.Font(theme.DisplaySerifFont), style.FontSize(titleSize+4), style.FontWeight(style.Regular),
-							style.LetterSpacing(-0.6), style.TextColor(heroText), style.SingleLine(true), style.Ellipsis("…"),
+							style.FontSize(titleSize), style.FontWeight(style.Bold),
+							style.LetterSpacing(-1.2), style.LineHeight(1.05), style.TextColor(heroText), style.SingleLine(true), style.Ellipsis("…"),
 						)
 
 						ui.Text(func() string {
@@ -669,7 +669,7 @@ func (page *PersonalizedPageState) renderSettings(th *theme.Theme, snapMemo *ui.
 					if len(excluded) == 0 {
 						ui.Text("没有排除的歌曲").Style(style.FontSize(13), style.TextColor(th.TextSub))
 					}
-					ui.ScrollView().Style(
+					ui.ScrollView().Scrollbars(false).Style(
 						style.Width(style.Fill),
 						style.Height(func() style.Length {
 							return style.Px(min(float32(260), sizeReader.Get().Height-250))

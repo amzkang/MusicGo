@@ -18,23 +18,38 @@ func renderRecommendationHero(th *theme.Theme, getBackdrop func() *ui.Bitmap, co
 	}
 	metrics := func() heroMetrics {
 		sz := sizeReader.Get()
-		m := heroMetrics{height: 228, artSize: 176, titleSize: 40, padding: 0, gap: 36}
+		m := heroMetrics{height: 300, artSize: 220, titleSize: 54, padding: 0, gap: 44}
 		if sz.Height < 800 {
-			m.height, m.artSize = 176, 128
+			m.height, m.artSize, m.titleSize = 244, 180, 44
 		}
 		if max(0, sz.Width-components.SidebarWidth) < 836 {
-			m.height, m.artSize, m.titleSize = 160, 112, 30
+			m.height, m.artSize, m.titleSize = 196, 128, 34
 			m.padding, m.gap = 0, 20
 		}
 		return m
 	}
 
 	var currentBackdrop *ui.Bitmap
+	// Full-bleed like an Apple Music album header: the tint runs edge to
+	// edge (negative margin cancels the page padding) while the content
+	// keeps the page inset.
+	// Explicit width: a negative margin alone only shifts a Fill box
+	// left, leaving a page-padding gap on the right. The negative top
+	// margin pulls the tint up under the transparent drag strip to the
+	// window's top edge; matching top padding keeps content in place.
 	row := ui.Row().Label("推荐音乐").Style(
-		s.Width(s.Fill), s.NoShrink(true), s.Overflow(s.Clip), s.Background(th.PanelBg), s.Align(s.Center),
+		s.NoShrink(true), s.Overflow(s.Clip), s.Background(th.PanelBg), s.Align(s.Center),
 		s.Dynamic(func() s.Attr {
 			m := metrics()
-			return s.Of(s.Height(m.height), s.Padding(0, m.padding), s.Gap(m.gap))
+			pad := components.PagePadding()
+			top := components.ChromeTop()
+			return s.Of(
+				s.Width(components.PageWidth()),
+				s.Height(m.height+top),
+				s.Margin(-top, 0, 0, -pad),
+				s.Padding(top, pad+m.padding, 0, pad+m.padding),
+				s.Gap(m.gap),
+			)
 		}),
 	).Draw(func(p *ui.Painter, r ui.Rect) {
 		components.DrawArtworkBackdrop(p, r, th, currentBackdrop, 0)

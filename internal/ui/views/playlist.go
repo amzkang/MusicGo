@@ -112,36 +112,37 @@ func RenderPlaylist(
 		return dataMemo.Get().songs
 	}, nil)
 
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), components.PagePaddingAttr(), s.Gap(16)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), components.PagePaddingAttr(), s.Gap(12)).Children(func() {
 		kindText := "歌单"
 		if playlistID == "history" {
 			kindText = "播放历史"
 		}
-		ui.Row().Key("playlist_hero").Style(s.Width(s.Fill), s.NoShrink(true), s.Radius(theme.RadiusLg), s.Background(th.CardBg), s.Shadow(th.CardShadow()), s.Padding(20, 24), s.Gap(18), s.Align(s.Center)).Children(func() {
+		// Apple library header: no card, big title on the page surface,
+		// actions on the title row, filter on the row below.
+		ui.Row().Key("playlist_hero").Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(16), s.Align(s.End)).Children(func() {
 			if !builtinPlaylist {
-				ui.Box().Style(s.Width(96), s.Height(96), s.NoShrink(true), s.Background(th.Background), s.Radius(12), s.Overflow(s.Clip), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Box().Style(s.Width(64), s.Height(64), s.NoShrink(true), s.Background(th.ActiveBg), s.Radius(10), s.Overflow(s.Clip), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 					ui.Dynamic(func() {
 						d := dataMemo.Get()
 						art := ""
 						if len(d.songs) > 0 {
 							art = d.songs[0].Artwork
 						}
-						components.CoverImage(getImage, art, ui.Cover, 12, icons.Album, 40, th.TextSub)
+						components.CoverImage(getImage, art, ui.Cover, 10, icons.Album, 28, th.TextSub)
 					})
 				})
 			}
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
-				ui.Text(kindText).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-				ui.Text(func() string { return dataMemo.Get().title }).Style(s.FontSize(24), s.FontWeight(s.Bold), s.TextColor(th.TextMain), s.MinWidth(0), s.MinHeight(32), s.SingleLine(true), s.Ellipsis("…"))
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+				ui.Text(func() string { return dataMemo.Get().title }).Style(s.FontSize(34), s.FontWeight(s.Bold), s.LetterSpacing(-0.5), s.TextColor(th.TextMain), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
 				ui.Text(func() string {
 					d := dataMemo.Get()
 					if strings.TrimSpace(state.FilterQuery.Get()) != "" {
-						return fmt.Sprintf("筛选出 %d 首，共 %d 首", len(d.songs), len(d.all))
+						return fmt.Sprintf("%s · 筛选出 %d 首，共 %d 首", kindText, len(d.songs), len(d.all))
 					}
-					return fmt.Sprintf("%d 首", len(d.songs))
-				}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+					return fmt.Sprintf("%s · %d 首", kindText, len(d.songs))
+				}).Style(s.FontSize(13), s.TextColor(th.TextSub))
 			})
-			ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(10), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				components.HeroButton(th, "播放全部", true).Key("playlist_play_all").
 					Disabled(func() bool { return eng == nil || len(dataMemo.Get().songs) == 0 }).
 					OnClick(func() {
@@ -186,7 +187,7 @@ func RenderPlaylist(
 						}
 					}
 					renderMusicRow(th, currSong, songRowOptions{IndexFn: r.Index, Play: play}, eng, st, dlMgr, sigs, getImage, invalidate, nil, nil)
-				}).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
+				}).Scrollbars(false).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
 			})
 		})
 	})

@@ -254,7 +254,7 @@ func RenderSearch(
 						play = func() { eng.SetQueue(items, r.Index()) }
 					}
 					renderMusicRow(th, item, songRowOptions{IndexFn: r.Index, Play: play}, eng, st, dlMgr, sigs, getImage, invalidate, nil, nil)
-				}).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
+				}).Scrollbars(false).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
 			})
 		})
 	})

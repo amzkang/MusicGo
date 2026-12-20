@@ -160,7 +160,7 @@ func (s *SearchViewState) loadCollection(ctx context.Context, seq uint64, page i
 
 func renderCollectionResults(th *theme.Theme, state *SearchViewState, items []plugin.MusicItem, tab int, pm *plugin.Manager, redraw func()) {
 	kind := searchTypeForTab(tab)
-	ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
+	ui.ScrollView().Scrollbars(false).Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 			for i, item := range items {
 				i, item := i, item
@@ -235,7 +235,7 @@ func renderCollection(
 
 	var listEl *ui.ListElement[collectionEntry, plugin.SongKey]
 
-	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), components.PagePaddingAttr(), style.Gap(14)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), components.PagePaddingAttr(), style.Gap(12)).Children(func() {
 		ui.Row().Style(style.Width(style.Fill)).Children(func() {
 			components.BackButton(th, "返回搜索").Key("collection_back").OnClick(func() {
 				state.BackToResults()
@@ -245,8 +245,8 @@ func renderCollection(
 			})
 		})
 
-		// Hero card
-		ui.Row().Key("collection_hero").Style(style.Width(style.Fill), style.NoShrink(true), style.Radius(theme.RadiusLg), style.Background(th.CardBg), style.Shadow(th.CardShadow()), style.Padding(20, 24), style.Gap(18), style.Align(style.Center)).Children(func() {
+		// Apple library header: no card, big title on the page surface.
+		ui.Row().Key("collection_hero").Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(16), style.Align(style.End)).Children(func() {
 			ui.Show(func() bool {
 				art := detailMemo.Get().Item.Artwork
 				return art != "" && getImage != nil && getImage(art) != nil
@@ -260,44 +260,51 @@ func renderCollection(
 						return bm
 					}
 					return nil
-				}).Fit(ui.Cover).Style(style.Width(88), style.Height(88), style.Radius(12))
+				}).Fit(ui.Cover).Style(style.Width(72), style.Height(72), style.Radius(10))
 			})
-			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(6)).Children(func() {
-				ui.Text(func() string { return collectionKindLabel(detailMemo.Get().Kind) }).Style(style.FontSize(12), style.TextColor(th.TextSub))
-				ui.Text(func() string { return detailMemo.Get().Item.Title }).Style(style.FontSize(24), style.FontWeight(style.Bold), style.TextColor(th.TextMain), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
-				ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(10), style.Align(style.Center)).Children(func() {
-					ui.DynamicOn(func() bool { return detailMemo.Get().IsEnd }, func(isEnd bool) {
-						playLabel := "播放全部"
-						if !isEnd {
-							playLabel = "播放已加载"
-						}
-						components.HeroButton(th, playLabel, true).Key("collection_play_all").
-							Disabled(func() bool { return len(detailMemo.Get().Items) == 0 || eng == nil }).
-							OnClick(func() {
-								items := detailMemo.Peek().Items
-								if eng != nil && len(items) > 0 {
-									eng.SetQueue(items, 0)
-								}
-							})
-					})
-					components.HeroButton(th, "定位当前歌曲", false).Key("collection_locate").OnClick(func() {
-						detail := detailMemo.Peek()
-						if eng != nil {
-							if song := eng.CurrentSong(); song != nil {
-								for i, item := range detail.Items {
-									if item.Key() == song.Key() {
-										state.CollectionFilter.Set("")
-										ui.Flush()
-										if listEl != nil {
-											listEl.ScrollTo(i, style.Center)
-										}
-										return
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+				ui.Text(func() string { return detailMemo.Get().Item.Title }).Style(style.FontSize(34), style.FontWeight(style.Bold), style.LetterSpacing(-0.5), style.TextColor(th.TextMain), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+				ui.Text(func() string {
+					d := detailMemo.Get()
+					label := collectionKindLabel(d.Kind)
+					if d.Item.Artist != "" {
+						label += " · " + d.Item.Artist
+					}
+					return fmt.Sprintf("%s · %d 首", label, len(d.Items))
+				}).Style(style.FontSize(13), style.TextColor(th.TextSub), style.SingleLine(true), style.Ellipsis("…"))
+			})
+			ui.Row().Style(style.Gap(10), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				ui.DynamicOn(func() bool { return detailMemo.Get().IsEnd }, func(isEnd bool) {
+					playLabel := "播放全部"
+					if !isEnd {
+						playLabel = "播放已加载"
+					}
+					components.HeroButton(th, playLabel, true).Key("collection_play_all").
+						Disabled(func() bool { return len(detailMemo.Get().Items) == 0 || eng == nil }).
+						OnClick(func() {
+							items := detailMemo.Peek().Items
+							if eng != nil && len(items) > 0 {
+								eng.SetQueue(items, 0)
+							}
+						})
+				})
+				components.HeroButton(th, "定位当前歌曲", false).Key("collection_locate").OnClick(func() {
+					detail := detailMemo.Peek()
+					if eng != nil {
+						if song := eng.CurrentSong(); song != nil {
+							for i, item := range detail.Items {
+								if item.Key() == song.Key() {
+									state.CollectionFilter.Set("")
+									ui.Flush()
+									if listEl != nil {
+										listEl.ScrollTo(i, style.Center)
 									}
+									return
 								}
 							}
 						}
-						state.CollectionNotice.Set("当前歌曲不在已加载范围")
-					})
+					}
+					state.CollectionNotice.Set("当前歌曲不在已加载范围")
 				})
 			})
 		})
@@ -351,6 +358,7 @@ func renderCollection(
 					state.CollectionNotice.Set(message)
 				}, nil)
 			}).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
+			listEl.Scrollbars(false)
 
 			ui.Show(func() bool { return !detailMemo.Get().IsEnd }, func() {
 				ui.Dynamic(func() {

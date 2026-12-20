@@ -21,26 +21,58 @@ func (app *App) renderTravellingArtwork(th *theme.Theme, smallOnly bool) {
 		return components.LyricCoverBounds(sz.Width, sz.Height)
 	})
 
+	// The container transform's shared progress (0 = capsule,
+	// 1 = lyric page), created in View and also driving the expanding
+	// container and the staged fades, so cover and container move as
+	// one object. The cover only translates and scales uniformly —
+	// no squash & stretch.
+	progress := app.lyricExpand
+	if progress == nil {
+		progress = ui.NewAnimated(0, anim.Immersive)
+		if !smallOnly && app.ShowFullScreenLyric.Peek() {
+			progress.Jump(1)
+		}
+		ui.Watch(func() bool {
+			return !smallOnly && app.ShowFullScreenLyric.Get()
+		}, func(open, _ bool) {
+			if open {
+				progress.Animate(1, anim.Immersive)
+			} else {
+				progress.Animate(0, anim.ImmersiveClose)
+			}
+		})
+	}
+
+	// Pausing shrinks the landed cover to 88%; keep that on its own
+	// gentle spring so the live pose does not snap.
+	landedScale := ui.AnimateTo(func() float32 {
+		_ = app.playStateVer.Get()
+		return components.LyricCoverScale(app.Player)
+	}, anim.Lyric)
+
 	poseFn := func() s.Transform {
 		sz := sizeReader.Get()
 		dest := destMemo.Get()
-		if smallOnly || !app.ShowFullScreenLyric.Get() {
-			// Player bar is barH tall (84 wide, 96 compact): 10-DIP seek track,
-			// then a centered 44-DIP artwork inside the remaining (barH - 10) DIPs.
-			coverY := sz.Height - (components.PlayerBarHeight()+34)/2
-			if dest.W <= 0 {
-				return s.Transform{X: 20, Y: coverY, Scale: 1, OriginX: s.Frac(0), OriginY: s.Frac(0)}
-			}
-			return s.Transform{X: 20, Y: coverY, Scale: 44 / dest.W, OriginX: s.Frac(0), OriginY: s.Frac(0)}
+		origin := components.PlayerCoverOrigin(sz.Width, sz.Height)
+		if dest.W <= 0 {
+			return s.Transform{X: origin.X, Y: origin.Y, Scale: 1, OriginX: s.Frac(0), OriginY: s.Frac(0)}
 		}
-		_ = app.playStateVer.Get()
-		scale := components.LyricCoverScale(app.Player)
+		largeScale := landedScale.Get()
+		small := s.Transform{X: origin.X, Y: origin.Y, Scale: components.PlayerCoverSize / dest.W}
+		large := s.Transform{
+			X:     dest.X + dest.W*(1-largeScale)/2,
+			Y:     dest.Y + dest.H*(1-largeScale)/2,
+			Scale: largeScale,
+		}
+		t := progress.Get()
+		if smallOnly {
+			t = 0
+		}
+		lerp := func(a, b float32) float32 { return a + (b-a)*t }
 		return s.Transform{
-			X:       dest.X + dest.W*(1-scale)/2,
-			Y:       dest.Y + dest.H*(1-scale)/2,
-			Scale:   scale,
-			OriginX: s.Frac(0),
-			OriginY: s.Frac(0),
+			X: lerp(small.X, large.X), Y: lerp(small.Y, large.Y),
+			Scale:   lerp(small.Scale, large.Scale),
+			OriginX: s.Frac(0), OriginY: s.Frac(0),
 		}
 	}
 
@@ -61,8 +93,7 @@ func (app *App) renderTravellingArtwork(th *theme.Theme, smallOnly bool) {
 				}
 				return s.Of(attrs...)
 			}),
-			s.Pose(poseFn),
-			ui.Animate(&ui.Transition{Animation: anim.Immersive, Pose: true}),
+			ui.LivePose(poseFn),
 		).
 		OnClick(func() {
 			if !app.ShowFullScreenLyric.Peek() {
@@ -71,7 +102,15 @@ func (app *App) renderTravellingArtwork(th *theme.Theme, smallOnly bool) {
 		})
 
 	cover.Children(func() {
-		app.renderArtworkCard(th, destMemo)
+		// Press feedback lives on an inner wrapper so it never fights the
+		// travelling pose: a slight 0.98 dip under the pointer.
+		ui.Box().Key("artwork_press").Style(
+			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(s.Fill), s.Height(s.Fill),
+			s.GroupPressed(s.Scale(0.98)),
+			ui.Animate(&ui.Transition{Animation: anim.CoverPress, Pose: true}),
+		).Children(func() {
+			app.renderArtworkCard(th, destMemo)
+		})
 		ui.Show(func() bool { return !app.ShowFullScreenLyric.Get() }, func() {
 			ui.Box().Key("expand_hint").Style(
 				s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(s.Fill), s.Height(s.Fill),

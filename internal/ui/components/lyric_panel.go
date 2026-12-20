@@ -340,6 +340,11 @@ func RenderFullScreenLyric(
 			)
 			ui.Column().Label("歌曲信息").Style(
 				s.Height(lyricCoverInfoHeight), s.Align(s.Center), s.Gap(8), s.NoShrink(true),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{
+					Spring: ui.SpringOptions{Duration: 640 * time.Millisecond, Bounce: 0.22},
+					Delay:  150 * time.Millisecond,
+				}, Opacity: true, Pose: true}),
+				s.Enter(s.Y(26), s.Opacity(0)),
 				s.Dynamic(func() s.Attr {
 					sz := sizeReader.Get()
 					return s.Width(LyricCoverBounds(sz.Width, sz.Height).W)

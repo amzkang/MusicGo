@@ -35,7 +35,8 @@ func renderTabs(selected *ui.Signal[int], labels ...string) ui.Element {
 func renderTabsFunc(selected *ui.Signal[int], labels ...func() string) ui.Element {
 	c := ui.Current()
 	tabs := ui.TabsBase(selected)
-	tabs.List.Style(s.Wrap(true), s.MinHeight(36), s.Gap(6), s.Align(s.Center))
+	tabs.List.Style(s.Wrap(true), s.MinHeight(36), s.Gap(2), s.Align(s.Center),
+		s.Background(c.Theme().SurfaceHover), s.Radius(theme.RadiusPill), s.Padding(3))
 	tabs.List.Children(func() {
 		for i, labelFn := range labels {
 			i, labelFn := i, labelFn
@@ -44,8 +45,8 @@ func renderTabsFunc(selected *ui.Signal[int], labels ...func() string) ui.Elemen
 			tab := tabs.Tab().
 				FocusRing(false).
 				Style(
-					s.Height(32),
-					s.Padding(0, 14),
+					s.Height(30),
+					s.Padding(0, 18),
 					s.Radius(theme.RadiusPill),
 					s.Align(s.Center), s.Justify(s.Center),
 					s.Cursor(s.CursorPointer),
@@ -62,7 +63,7 @@ func renderTabsFunc(selected *ui.Signal[int], labels ...func() string) ui.Elemen
 						}
 						return s.Of(
 							s.Background(s.Transparent),
-							s.BorderWidth(1), s.BorderColor(s.Transparent),
+
 							s.TextColor(nt.TextMuted),
 							s.FontWeight(s.Medium),
 							s.Hover(s.Of(s.Background(nt.SurfaceHover), s.TextColor(nt.Text))),

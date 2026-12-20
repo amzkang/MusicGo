@@ -82,7 +82,7 @@ func renderScrollableLyrics(
 	initialized := false
 
 	pane.Children(func() {
-		scroll := ui.ScrollView().Key("lines").
+		scroll := ui.ScrollView().Scrollbars(false).Key("lines").
 			Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 8, 0, 0)).
 			TrackScroll(scrollState)
 		scrollSize := scroll.Size()
@@ -127,9 +127,21 @@ func renderScrollableLyrics(
 						).FocusRing(false)
 
 					row.Children(func() {
+						// Entrance stagger: lines near the active one rise
+						// first, the rest follow in a soft cascade, in
+						// rhythm with the cover landing beside them.
+						dist := i - activeIdx.Peek()
+						if dist < 0 {
+							dist = -dist
+						}
+						enterDelay := time.Duration(min(dist, 5)) * 34 * time.Millisecond
 						ui.Column().Style(
 							s.Width(s.Fill), s.Align(s.Start), s.Gap(6),
-							ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 380 * time.Millisecond}, Opacity: true}),
+							ui.Animate(&ui.Transition{Animation: ui.Animation{
+								Spring: ui.SpringOptions{Duration: 620 * time.Millisecond, Bounce: 0.18},
+								Delay:  enterDelay,
+							}, Opacity: true, Pose: true}),
+							s.Enter(s.Y(20), s.Opacity(0)),
 							s.Dynamic(func() s.Attr {
 								if isActive.Get() {
 									return s.Of(s.Opacity(1), s.Hover(s.Opacity(1)))

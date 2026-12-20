@@ -2,6 +2,7 @@ package views
 
 import (
 	"fmt"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -15,7 +16,7 @@ import (
 	"musicgo/internal/ui/theme"
 )
 
-const songRowHeight float32 = 60
+const songRowHeight float32 = 58
 
 // A row only renders a snapshot and invokes callbacks; its caller owns data,
 // playback queues, async work and any page-specific menu entries.
@@ -23,6 +24,7 @@ type songRowOptions struct {
 	Index        int
 	IndexFn      func() int
 	Current      func() bool
+	Playing      func() bool
 	Width        float32
 	Preview      bool
 	Reason       string
@@ -36,17 +38,21 @@ func renderSongRow(th *theme.Theme, song plugin.MusicItem, options songRowOption
 	isCurrent := func() bool {
 		return options.Current != nil && options.Current()
 	}
+	// Apple-style playing row: a calm selected plate, text stays in the
+	// page palette, the pink equalizer carries the state.
+	rowText := func() s.Color { return th.TextMain }
+	rowSub := func() s.Color { return th.TextSub }
+	rowMuted := func() s.Color { return th.TextMuted }
 
 	row := ui.Row().Group().Label("歌曲："+song.Title).Focusable().Style(
-		s.Width(s.Fill), s.Height(songRowHeight), s.NoShrink(true), s.Radius(theme.RadiusMd), s.Padding(2, 12),
+		s.Width(s.Fill), s.Height(songRowHeight), s.NoShrink(true), s.Radius(10), s.Padding(2, 12),
 		s.Align(s.Center), s.Cursor(s.CursorPointer),
-		s.BorderWidth(0, 0, 1, 0), s.BorderColor(th.Border),
 		s.Hover(s.Background(th.HoverBg)),
 		s.FocusVisible(s.Of(s.BorderWidth(1), s.BorderColor(th.Primary.Alpha(0.6)))),
 		ui.Animate(&ui.Transition{Animation: anim.Quick, Colors: true}),
 		s.Dynamic(func() s.Attr {
 			if isCurrent() {
-				return s.Of(s.Background(th.SelectedBg()), s.BorderColor(s.Transparent), s.Hover(s.Background(th.SelectedBg())))
+				return s.Of(s.Background(th.SelectedBg()), s.Hover(s.Background(th.SelectedBg())))
 			}
 			return s.Attr{}
 		}),
@@ -84,22 +90,10 @@ func renderSongRow(th *theme.Theme, song plugin.MusicItem, options songRowOption
 				idxFn = func() int { return idx }
 			}
 			ui.Show(func() bool { return rowWidth() >= 480 }, func() {
-				songIndex(idxFn, th, isCurrent, options.Play)
+				songIndex(idxFn, th, isCurrent, options.Playing, options.Play)
 			})
 		}
-		songIdentity(song, th, options, rowWidth, isCurrent, getImage)
-		if !options.Preview && song.Platform != "" {
-			ui.Show(func() bool { return rowWidth() >= 720 }, func() {
-				label := song.Platform
-				if label == "local" {
-					label = "本地"
-				}
-				ui.Row().Style(s.Width(112), s.NoShrink(true), s.Align(s.Center), s.Gap(7)).Children(func() {
-					ui.Box().Style(s.Width(6), s.Height(6), s.NoShrink(true), s.Radius(3), s.Background(theme.PlatformColor(song.Platform)))
-					ui.Text(label).Style(s.FontSize(12), s.TextColor(th.TextSub), s.SingleLine(true), s.Ellipsis("…"))
-				})
-			})
-		}
+		songIdentity(song, th, options, rowWidth, isCurrent, rowText, rowSub, rowMuted, getImage)
 		if !options.Preview {
 			ui.Show(func() bool { return rowWidth() >= 560 }, func() {
 				text := options.TrailingText
@@ -110,7 +104,7 @@ func renderSongRow(th *theme.Theme, song plugin.MusicItem, options songRowOption
 						text = fmt.Sprintf("%02d:%02d", seconds/60, seconds%60)
 					}
 				}
-				components.Tooltip(ui.Text(text).Style(s.Width(64), s.NoShrink(true), s.FontSize(12), s.TextColor(th.TextMuted), s.SingleLine(true), s.Ellipsis("…")), text)
+				components.Tooltip(ui.Text(text).Style(s.Width(52), s.NoShrink(true), s.FontSize(12), s.TextColor(rowMuted), s.TextAlign(s.End), s.SingleLine(true), s.Ellipsis("…")), text)
 			})
 		}
 		actionsWidth := float32(96)
@@ -143,10 +137,10 @@ func renderSongRow(th *theme.Theme, song plugin.MusicItem, options songRowOption
 	})
 }
 
-func songIdentity(song plugin.MusicItem, th *theme.Theme, options songRowOptions, rowWidth func() float32, isCurrent func() bool, getImage func(string) *ui.Bitmap) {
+func songIdentity(song plugin.MusicItem, th *theme.Theme, options songRowOptions, rowWidth func() float32, isCurrent func() bool, rowText, rowSub, rowMuted func() s.Color, getImage func(string) *ui.Bitmap) {
 	ui.Row().Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(12)).Children(func() {
 		cover := ui.ButtonBase().Key("cover").Group().Label("播放歌曲："+song.Title).
-			Style(s.Width(42), s.Height(42), s.NoShrink(true), s.Radius(8), s.Overflow(s.Clip), s.Background(th.ActiveBg), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
+			Style(s.Width(44), s.Height(44), s.NoShrink(true), s.Radius(8), s.Overflow(s.Clip), s.Background(th.ActiveBg), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
 			Disabled(options.Play == nil)
 		cover.Children(func() {
 			components.CoverImage(getImage, song.Artwork, ui.Cover, 0, icons.Album, 18, th.TextSub)
@@ -174,12 +168,13 @@ func songIdentity(song plugin.MusicItem, th *theme.Theme, options songRowOptions
 		ui.Column().Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
 			components.Tooltip(ui.Text(song.Title).Style(
 				s.Width(s.Fill), s.FontSize(14), s.LineHeight(1.3),
-				s.TextColor(func() s.Color {
+				s.FontWeight(func() s.Weight {
 					if isCurrent() {
-						return th.PrimaryText()
+						return s.Bold
 					}
-					return th.TextMain
+					return s.Medium
 				}),
+				s.TextColor(rowText),
 				s.SingleLine(true), s.Ellipsis("…"),
 			), song.Title)
 
@@ -196,9 +191,9 @@ func songIdentity(song plugin.MusicItem, th *theme.Theme, options songRowOptions
 				}
 				return artistBase
 			}
-			ui.Text(artistText).Tooltip(artistText).Style(s.Width(s.Fill), s.FontSize(12), s.LineHeight(1.3), s.TextColor(th.TextSub), s.SingleLine(true), s.Ellipsis("…"))
+			ui.Text(artistText).Tooltip(artistText).Style(s.Width(s.Fill), s.FontSize(12), s.LineHeight(1.3), s.TextColor(rowSub), s.SingleLine(true), s.Ellipsis("…"))
 			if options.Reason != "" {
-				components.Tooltip(ui.Text(options.Reason).Style(s.Width(s.Fill), s.FontSize(11), s.LineHeight(1.3), s.TextColor(th.TextMuted), s.SingleLine(true), s.Ellipsis("…")), options.Reason)
+				components.Tooltip(ui.Text(options.Reason).Style(s.Width(s.Fill), s.FontSize(11), s.LineHeight(1.3), s.TextColor(rowMuted), s.SingleLine(true), s.Ellipsis("…")), options.Reason)
 			}
 		})
 	})
@@ -218,6 +213,18 @@ func renderMusicRow(
 	notice func(string),
 	extraMenu func(*ui.Menu),
 ) {
+	if options.Playing == nil && eng != nil {
+		options.Playing = func() bool {
+			if sigs.PlayStateVer != nil {
+				_ = sigs.PlayStateVer.Get()
+			}
+			if sigs.SongVer != nil {
+				_ = sigs.SongVer.Get()
+			}
+			cur := eng.CurrentSong()
+			return eng.IsPlaying() && cur != nil && cur.Key() == song.Key()
+		}
+	}
 	if options.Current == nil && eng != nil {
 		options.Current = func() bool {
 			if sigs.SongVer != nil {
@@ -330,7 +337,7 @@ func renderMusicRow(
 	renderSongRow(th, song, options, getImage)
 }
 
-func songIndex(idxFn func() int, th *theme.Theme, isCurrent func() bool, play func()) {
+func songIndex(idxFn func() int, th *theme.Theme, isCurrent, isPlaying func() bool, play func()) {
 	ui.Box().Style(s.Width(36), s.Height(32), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 		ui.Text(func() string { return fmt.Sprintf("%02d", idxFn()+1) }).Style(
 			s.FontSize(12), s.TextColor(th.TextMuted),
@@ -343,7 +350,33 @@ func songIndex(idxFn func() int, th *theme.Theme, isCurrent func() bool, play fu
 			s.GroupHover(s.Opacity(0)),
 			s.GroupFocusWithin(s.Opacity(0)),
 		)
-		btn := components.IconButton(th, "播放歌曲", icons.Play, th.PrimaryText()).
+		// Equalizer bars mark the playing row; they yield to the play
+		// button on hover like the index number does.
+		ui.Show(isCurrent, func() {
+			ui.Row().Style(
+				s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(36), s.Height(32),
+				s.Align(s.End), s.Justify(s.Center), s.Gap(2.5), s.Padding(0, 0, 9, 0),
+				s.GroupHover(s.Opacity(0)), s.GroupFocusWithin(s.Opacity(0)),
+			).PassThrough(true).Children(func() {
+				heights := []float32{8, 14, 10}
+				for i, h := range heights {
+					bar := ui.Box().Key(i).Style(s.Width(3), s.Radius(1.5), s.Background(th.AccentPink))
+					if isPlaying != nil && isPlaying() {
+						phase := ui.Keyframes([]ui.Keyframe{
+							{At: 0, Value: h * 0.45},
+							{At: 240 * time.Millisecond, Value: h},
+							{At: 480 * time.Millisecond, Value: h * 0.6},
+							{At: 720 * time.Millisecond, Value: h * 0.9},
+							{At: 960 * time.Millisecond, Value: h * 0.45},
+						}, ui.KeyframeOptions{Repeat: ui.RepeatForever, Delay: time.Duration(i) * 130 * time.Millisecond})
+						bar.Style(s.Height(func() s.Length { return s.Px(phase.Get()) }))
+					} else {
+						bar.Style(s.Height(h))
+					}
+				}
+			})
+		})
+		btn := components.IconButton(th, "播放歌曲", icons.Play, th.TextMain).
 			Disabled(play == nil).
 			Style(
 				s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(36), s.Height(32),
@@ -375,5 +408,36 @@ func renderSongSkeleton(th *theme.Theme) {
 				})
 			})
 		}
+	})
+}
+
+// renderSongColumnHeader is the Apple-style table head above a song
+// list; its columns mirror the row geometry exactly.
+func renderSongColumnHeader(th *theme.Theme) {
+	label := func(text string, width float32, end bool) {
+		st := s.Of(s.FontSize(11), s.FontWeight(s.Bold), s.LetterSpacing(1.2), s.TextColor(th.TextMuted), s.SingleLine(true))
+		if width > 0 {
+			st = s.Of(st, s.Width(width), s.NoShrink(true))
+		} else {
+			st = s.Of(st, s.Grow(1), s.MinWidth(0))
+		}
+		if end {
+			st = s.Of(st, s.TextAlign(s.End))
+		}
+		ui.Text(text).Style(st)
+	}
+	ui.Row().Style(
+		s.Width(s.Fill), s.NoShrink(true), s.Padding(4, 12, 8, 12), s.Align(s.Center),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(th.Border),
+	).Children(func() {
+		ui.Show(func() bool { return components.PageContentWidth() >= 480 }, func() {
+			label("#", 36, false)
+		})
+		ui.Box().Style(s.Width(56), s.NoShrink(true))
+		label("歌曲", 0, false)
+		ui.Show(func() bool { return components.PageContentWidth() >= 560 }, func() {
+			label("时长", 52, true)
+		})
+		ui.Box().Style(s.Width(96), s.NoShrink(true))
 	})
 }

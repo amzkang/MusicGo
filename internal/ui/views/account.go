@@ -501,7 +501,7 @@ func renderAccountSheetsHome(
 	getImage func(string) *ui.Bitmap,
 	invalidate func(),
 ) {
-	ui.ScrollView().Key("acct_sheets").TrackScroll(state.sheetsScroll).
+	ui.ScrollView().Scrollbars(false).Key("acct_sheets").TrackScroll(state.sheetsScroll).
 		Style(style.Width(style.Fill), style.Height(style.Fill), components.PagePaddingAttr(), style.Gap(18)).
 		Children(func() {
 			ui.Dynamic(func() {
@@ -725,7 +725,7 @@ func renderAccountSheet(
 					}
 				}
 				renderMusicRow(th, song, songRowOptions{IndexFn: r.Index, Play: play}, eng, st, dl, sigs, getImage, invalidate, nil, nil)
-			}).Key("acct_songs_"+selected).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
+			}).Scrollbars(false).Key("acct_songs_"+selected).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
 
 			ui.Dynamic(func() {
 				s := songsSnapMemo.Get()

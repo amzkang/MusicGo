@@ -222,6 +222,11 @@ func (t *Theme) IsDark() bool {
 // SelectedBg gives active playing rows a calm elevated charcoal or warm paper
 // plane without heavy color saturation.
 func (t *Theme) SelectedBg() s.Color {
+	if !t.IsDark() {
+		// Deeper warm sand than HoverBg so the playing row reads as
+		// selected, not merely hovered, without inverting to black.
+		return s.Hex("#E4D8C3")
+	}
 	if t.SurfaceRaised.A != 0 {
 		return t.SurfaceRaised
 	}

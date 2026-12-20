@@ -67,24 +67,16 @@ const windowButtonSize = 28
 func RenderHeader(
 	th *theme.Theme,
 	state *HeaderState,
-	account func() *AccountChip,
-	accountMenuOpen *ui.Signal[bool],
-	accountMode func() bool,
-	getImage func(string) *ui.Bitmap,
-	onAccountMode func(useAccount bool),
-	onAccountLogout func(),
-	onSearch func(query string),
 	onBack func(),
 	onForward func(),
 	onMinClick func(),
 	onMaxClick func(),
 	onCloseClick func(),
-	onSettingsClick func(),
 ) {
 	c := ui.Current()
 	sizeReader := c.Size()
 	header := ui.Row().Style(
-		s.Width(s.Fill), s.Height(72), s.NoShrink(true),
+		s.Width(s.Fill), s.Height(HeaderHeight), s.NoShrink(true),
 		s.BorderWidth(0), s.BorderColor(th.Border),
 		s.Align(s.Center),
 		s.Dynamic(func() s.Attr {
@@ -95,9 +87,8 @@ func RenderHeader(
 			return s.Padding(0, 24)
 		}),
 	).DragWindow()
-	if !state.Immersive {
-		header.Draw(func(p *ui.Painter, r ui.Rect) { DrawGlass(p, r, th, th.HeaderBg) })
-	}
+	// No surface fill: the slim chrome floats over the page so the hero
+	// tint runs underneath it, Apple-style.
 
 	buttonSize, glyphSize := float32(windowButtonSize), float32(13)
 	renderWindowControls := func() {
@@ -224,138 +215,9 @@ func RenderHeader(
 			}
 		})
 
-		ui.Box().Style(s.Width(theme.Space12), s.NoShrink(true))
-
-		searchPlate := ui.Row().Label("全局搜索框").Style(
-			s.Width(340), s.MinWidth(140), s.Shrink(1), s.Height(38), s.Radius(theme.RadiusPill),
-			s.Background(th.CardBg), s.BorderWidth(1), s.BorderColor(th.Border),
-			s.FocusWithin(s.BorderColor(th.Primary.Alpha(0.45))),
-			s.Padding(0, 14), s.Gap(theme.Space8), s.Align(s.Center),
-		)
-		searchPlate.Children(func() {
-			ui.Icon(icons.Search).Style(s.Width(14), s.Height(14), s.NoShrink(true), s.TextColor(th.TextMuted))
-			renderSearchInput(th, state, searchPlate, onSearch)
-			ui.Show(func() bool {
-				return state.SearchQuery != nil && state.SearchQuery.Get() != ""
-			}, func() {
-				clear := ui.ButtonBase().Key("clear_search").Label("清除搜索").
-					Style(s.Width(18), s.Height(18), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer))
-				clear.Children(func() {
-					ui.Icon(icons.Close).Style(s.Width(12), s.Height(12), s.TextColor(th.TextMuted))
-				})
-				clear.OnClick(func() {
-					if state.SearchQuery != nil {
-						state.SearchQuery.Set("")
-					}
-				})
-			})
-		})
-
 		ui.Spacer()
 
-		// Account chip / mode label
-		ui.Dynamic(func() {
-			if state.DataVer != nil {
-				_ = state.DataVer.Get()
-			}
-			var acct *AccountChip
-			if account != nil {
-				acct = account()
-			}
-			if acct == nil {
-				ui.Text("音源模式").Style(s.FontSize(12), s.TextColor(th.TextSub))
-				ui.Box().Style(s.Width(10), s.NoShrink(true))
-				return
-			}
-			chip := ui.ButtonBase().Key("header_account").Label("账号："+acct.Nickname).
-				Style(
-					s.Height(32), s.NoShrink(true), s.Radius(theme.RadiusPill), s.Padding(0, 11, 0, 6),
-					s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(th.ActiveBg)),
-					s.Dynamic(func() s.Attr {
-						if accountMenuOpen != nil && accountMenuOpen.Get() {
-							return s.Background(th.ActiveBg)
-						}
-						return s.Background(th.HoverBg)
-					}),
-				).Tooltip(acct.Platform)
-			chip.Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(7)).Children(func() {
-					avatar := ui.Box().Style(
-						s.Width(22), s.Height(22), s.NoShrink(true), s.Background(th.ActiveBg),
-						s.Align(s.Center), s.Justify(s.Center),
-						s.Dynamic(func() s.Attr {
-							if getImage != nil && getImage(acct.Avatar) == nil && getImage(acct.Logo) != nil {
-								return s.Radius(5.5)
-							}
-							return s.Radius(11)
-						}),
-					)
-					avatar.Children(func() {
-						ui.Dynamic(func() {
-							if getImage != nil {
-								if bm := getImage(acct.Avatar); bm != nil {
-									ui.Image(bm).Fit(ui.Cover).Style(s.Width(22), s.Height(22), s.Radius(11))
-									return
-								}
-								if bm := getImage(acct.Logo); bm != nil {
-									ui.Image(bm).Fit(ui.Contain).Style(s.Width(22), s.Height(22), s.Radius(5.5))
-									return
-								}
-							}
-							ui.Icon(icons.Headphone).Style(s.Width(12), s.Height(12), s.TextColor(th.TextSub))
-						})
-					})
-					label := "音源模式"
-					if accountMode != nil && accountMode() {
-						label = acct.Platform
-					}
-					ui.Text(label).Style(s.FontSize(12), s.TextColor(th.TextMain), s.SingleLine(true), s.Ellipsis("…"), s.MaxWidth(96))
-					ui.Icon(icons.ChevronDown).Style(s.Width(10), s.Height(10), s.TextColor(th.TextMuted))
-				})
-			})
-			chip.OnClick(func() {
-				if accountMenuOpen != nil {
-					accountMenuOpen.Set(!accountMenuOpen.Peek())
-				}
-			})
-			renderAccountMenu(th, chip, acct, accountMenuOpen, accountMode, getImage, onAccountMode, onAccountLogout)
-			ui.Box().Style(s.Width(10), s.NoShrink(true))
-		})
-
-		settings := ui.ButtonBase().Key("header_settings").Group().Label("偏好设置").
-			Style(
-				s.Width(32), s.Height(32), s.NoShrink(true), s.Radius(16),
-				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(th.HoverBg)),
-				s.Pressed(s.Background(th.ActiveBg)),
-				s.Dynamic(func() s.Attr {
-					if state.SettingsActive != nil && state.SettingsActive() {
-						return s.Background(th.ActiveBg)
-					}
-					return s.Background(s.Transparent)
-				}),
-			).Tooltip("偏好设置")
-		Scales(settings, 1, 0.94)
-		settings.Children(func() {
-			ui.Icon(icons.Settings).Style(
-				s.Width(17), s.Height(17),
-				s.Dynamic(func() s.Attr {
-					if state.SettingsActive != nil && state.SettingsActive() {
-						return s.TextColor(th.TextMain)
-					}
-					return s.Of(s.TextColor(th.TextSub), s.GroupHover(s.TextColor(th.TextMain)))
-				}),
-			)
-		})
-		settings.OnClick(func() {
-			if onSettingsClick != nil {
-				onSettingsClick()
-			}
-		})
-		ui.Box().Style(s.Width(14), s.NoShrink(true))
-
-		// 3. Right: Window Controls
+		// Right: Window Controls
 		renderWindowControls()
 	})
 }
@@ -486,4 +348,78 @@ func renderAccountModeRow(th *theme.Theme, key, label string, active bool, onCli
 			onClick()
 		}
 	})
+}
+
+// renderSidebarAccount is the account chip at the sidebar's foot: the
+// logged-in platform (or 音源模式), opening the same account menu the
+// header used to host.
+func renderSidebarAccount(th *theme.Theme, chrome SidebarChrome) {
+	// Account chip / mode label
+	ui.Dynamic(func() {
+		if chrome.HeaderState != nil && chrome.HeaderState.DataVer != nil {
+			_ = chrome.HeaderState.DataVer.Get()
+		}
+		var acct *AccountChip
+		if chrome.Account != nil {
+			acct = chrome.Account()
+		}
+		if acct == nil {
+			ui.Text("音源模式").Style(s.FontSize(12), s.TextColor(th.TextSub), s.Padding(4, 10))
+			return
+		}
+		chip := ui.ButtonBase().Key("header_account").Label("账号："+acct.Nickname).
+			Style(
+				s.Width(s.Fill), s.Height(36), s.NoShrink(true), s.Radius(8), s.Padding(0, 10, 0, 8),
+				s.Align(s.Center), s.Justify(s.Start), s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(th.ActiveBg)),
+				s.Dynamic(func() s.Attr {
+					if chrome.AccountMenuOpen != nil && chrome.AccountMenuOpen.Get() {
+						return s.Background(th.ActiveBg)
+					}
+					return s.Background(th.HoverBg)
+				}),
+			).Tooltip(acct.Platform)
+		chip.Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(7)).Children(func() {
+				avatar := ui.Box().Style(
+					s.Width(22), s.Height(22), s.NoShrink(true), s.Background(th.ActiveBg),
+					s.Align(s.Center), s.Justify(s.Center),
+					s.Dynamic(func() s.Attr {
+						if chrome.GetImage != nil && chrome.GetImage(acct.Avatar) == nil && chrome.GetImage(acct.Logo) != nil {
+							return s.Radius(5.5)
+						}
+						return s.Radius(11)
+					}),
+				)
+				avatar.Children(func() {
+					ui.Dynamic(func() {
+						if chrome.GetImage != nil {
+							if bm := chrome.GetImage(acct.Avatar); bm != nil {
+								ui.Image(bm).Fit(ui.Cover).Style(s.Width(22), s.Height(22), s.Radius(11))
+								return
+							}
+							if bm := chrome.GetImage(acct.Logo); bm != nil {
+								ui.Image(bm).Fit(ui.Contain).Style(s.Width(22), s.Height(22), s.Radius(5.5))
+								return
+							}
+						}
+						ui.Icon(icons.Headphone).Style(s.Width(12), s.Height(12), s.TextColor(th.TextSub))
+					})
+				})
+				label := "音源模式"
+				if chrome.AccountMode != nil && chrome.AccountMode() {
+					label = acct.Platform
+				}
+				ui.Text(label).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(th.TextMain), s.SingleLine(true), s.Ellipsis("…"))
+				ui.Icon(icons.ChevronDown).Style(s.Width(10), s.Height(10), s.TextColor(th.TextMuted))
+			})
+		})
+		chip.OnClick(func() {
+			if chrome.AccountMenuOpen != nil {
+				chrome.AccountMenuOpen.Set(!chrome.AccountMenuOpen.Peek())
+			}
+		})
+		renderAccountMenu(th, chip, acct, chrome.AccountMenuOpen, chrome.AccountMode, chrome.GetImage, chrome.OnAccountMode, chrome.OnAccountLogout)
+	})
+
 }

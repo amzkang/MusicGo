@@ -53,7 +53,7 @@ func renderSearchInput(th *theme.Theme, state *HeaderState, plate ui.Element, on
 
 	cb.Popup(func(panel ui.Element) {
 		panel.Label("搜索建议").Style(
-			s.Width(320), s.MaxHeight(360),
+			s.Width(SidebarWidth-24), s.MaxHeight(360),
 			s.Padding(6), s.Radius(12),
 			s.Background(th.PanelBg), s.BorderWidth(1), s.BorderColor(th.Border),
 			s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.14)}),
@@ -103,7 +103,7 @@ func renderSearchInput(th *theme.Theme, state *HeaderState, plate ui.Element, on
 						}
 					})
 				})
-				ui.ScrollView().Style(s.MaxHeight(270), s.Width(s.Fill)).Children(func() {
+				ui.ScrollView().Scrollbars(false).Style(s.MaxHeight(270), s.Width(s.Fill)).Children(func() {
 					for _, term := range history {
 						if query == "" || strings.Contains(term, query) {
 							if term != query || query == "" {

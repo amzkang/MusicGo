@@ -220,7 +220,7 @@ func renderDownloadingTab(th *theme.Theme, dlMgr *download.Manager, tasksMemo *u
 							})
 						})
 					})
-			}).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(8))
+			}).Scrollbars(false).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(8))
 		})
 	})
 }
@@ -330,7 +330,7 @@ func renderDownloadedTab(
 					},
 				}
 				renderSongRow(th, task.Song, options, getImage)
-			}).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
+			}).Scrollbars(false).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
 		})
 	})
 }

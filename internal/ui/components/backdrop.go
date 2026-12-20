@@ -14,16 +14,24 @@ func DrawArtworkBackdrop(p *ui.Painter, r ui.Rect, th *theme.Theme, bitmap *ui.B
 	draw := func() {
 		p.Fill(r, th.PanelBg, 0)
 		if bitmap != nil {
-			p.Image(bitmap, ui.Rect{X: r.X - 144, Y: r.Y - 144, W: r.W + 288, H: r.H + 288}, ui.Cover)
+			p.Image(bitmap, ui.Rect{X: r.X - 72, Y: r.Y - 72, W: r.W + 144, H: r.H + 144}, ui.Cover)
+			// Apple Music style full-page accent: the artwork tint is
+			// strongest at the top and fades completely into the page
+			// background at the bottom edge, so the header and the list
+			// below it read as one surface instead of a floating card.
 			if th.IsDark() {
-				p.FillGradient(r, ui.LinearGradient{Angle: 125, Stops: []ui.GradientStop{
-					{Color: th.PanelBg.Alpha(0.80), At: 0},
-					{Color: th.PanelBg.Alpha(0.93), At: 1},
+				p.FillGradient(r, ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+					{Color: th.PanelBg.Alpha(0.18), At: 0},
+					{Color: th.PanelBg.Alpha(0.52), At: 0.55},
+					{Color: th.PanelBg.Alpha(0.88), At: 0.85},
+					{Color: th.PanelBg.Alpha(1), At: 1},
 				}}, 0)
 			} else {
-				p.FillGradient(r, ui.LinearGradient{Angle: 125, Stops: []ui.GradientStop{
-					{Color: th.PanelBg.Alpha(0.87), At: 0},
-					{Color: th.PanelBg.Alpha(0.95), At: 1},
+				p.FillGradient(r, ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+					{Color: th.PanelBg.Alpha(0.30), At: 0},
+					{Color: th.PanelBg.Alpha(0.62), At: 0.55},
+					{Color: th.PanelBg.Alpha(0.90), At: 0.85},
+					{Color: th.PanelBg.Alpha(1), At: 1},
 				}}, 0)
 			}
 		} else {
@@ -46,11 +54,10 @@ func DrawArtworkBackdrop(p *ui.Painter, r ui.Rect, th *theme.Theme, bitmap *ui.B
 			}}, 0)
 		}
 	}
-	if radius > 0 {
-		p.Clip(r, radius, draw)
-	} else {
-		draw()
-	}
+	// Always clip: the artwork rect is expanded past r for blur bleed,
+	// and without a clip the un-veiled spill paints over whatever sits
+	// below the hero (tabs and the first song row).
+	p.Clip(r, radius, draw)
 }
 
 // Solid surfaces preserve the monochrome palette independently of desktop blur.

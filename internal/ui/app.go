@@ -67,6 +67,9 @@ type App struct {
 	lyricVer            *ui.Signal[uint64]
 	dataVer             *ui.Signal[uint64]
 	lyricMoving         *ui.Signal[bool]
+	// lyricExpand is the container-transform progress: 0 = player
+	// capsule, 1 = full lyric page. Created in View.
+	lyricExpand *ui.Animated
 
 	lastNav     string
 	lastPageKey string
@@ -571,6 +574,30 @@ func (app *App) View() {
 		style.Dynamic(func() style.Attr { return style.Radius(radiusMemo.Get()) }),
 	)
 
+	// Container transform progress, shared by the expanding lyric
+	// container, the travelling artwork and the staged fades.
+	app.lyricExpand = ui.NewAnimated(0, anim.Immersive)
+	if app.ShowFullScreenLyric.Peek() {
+		app.lyricExpand.Jump(1)
+	}
+	ui.Watch(app.ShowFullScreenLyric.Get, func(open, prev bool) {
+		if open == prev || c.Preferences().ReduceMotion {
+			if c.Preferences().ReduceMotion {
+				if open {
+					app.lyricExpand.Jump(1)
+				} else {
+					app.lyricExpand.Jump(0)
+				}
+			}
+			return
+		}
+		if open {
+			app.lyricExpand.Animate(1, anim.Immersive)
+		} else {
+			app.lyricExpand.Animate(0, anim.ImmersiveClose)
+		}
+	})
+
 	// Track immersive lyric sheet slide animation
 	ui.Watch(app.ShowFullScreenLyric.Get, func(open, prev bool) {
 		if open == prev {
@@ -584,7 +611,14 @@ func (app *App) View() {
 			return
 		}
 		app.lyricMoving.Set(true)
-		cancel := c.After(anim.Immersive.Duration, func() {
+		// A spring's Duration is its period, not its settle time; give
+		// the container room to finish expanding before unmounting
+		// the library (and to shrink home before hiding the sheet).
+		settle := 900 * time.Millisecond
+		if !open {
+			settle = 780 * time.Millisecond
+		}
+		cancel := c.After(settle, func() {
 			app.lyricMoving.Set(false)
 		})
 		ui.OnCleanup(cancel)
@@ -595,6 +629,11 @@ func (app *App) View() {
 		if prev.Width > 0 && sz != prev {
 			c.DisableAnimations()
 			app.lyricMoving.Set(false)
+			if app.ShowFullScreenLyric.Peek() {
+				app.lyricExpand.Jump(1)
+			} else {
+				app.lyricExpand.Jump(0)
+			}
 		}
 	})
 
@@ -631,22 +670,55 @@ func (app *App) View() {
 					Focusable().AutoFocus().OnClick(func() {})
 			})
 
-			// Stationary sheet node animated smoothly by pose Y
-			sheet := ui.Box().Key("lyric_layer").Style(
-				style.Position(style.Absolute), style.Top(0), style.Left(0), style.Width(style.Fill), style.Height(style.Fill),
-				style.Background(th.Background), style.Overflow(style.Clip),
-				style.Y(func() float32 {
-					if app.ShowFullScreenLyric.Get() {
-						return 0
-					}
-					return sizeReader.Get().Height
+			// Container transform: the lyric page is the player card
+			// grown up. The container rect interpolates from the capsule
+			// (bottom-center card) to the full window — position, size
+			// and corner radius together — while the page content inside
+			// stays at its final layout, revealed by the clip and faded
+			// in during the second half. Closing runs it in reverse:
+			// the page shrinks back into the capsule.
+			expandRect := func() (ui.Rect, float32) {
+				sz := sizeReader.Get()
+				t := app.lyricExpand.Get()
+				lerp := func(a, b float32) float32 { return a + (b-a)*t }
+				cap := ui.Rect{
+					X: components.PlayerCapsuleLeft(),
+					Y: sz.Height - components.PlayerCapsuleBottom - components.PlayerCapsuleHeight,
+					W: components.PlayerCapsuleWidth(),
+					H: components.PlayerCapsuleHeight,
+				}
+				return ui.Rect{
+					X: lerp(cap.X, 0), Y: lerp(cap.Y, 0),
+					W: lerp(cap.W, sz.Width), H: lerp(cap.H, sz.Height),
+				}, lerp(components.PlayerCardRadius, radiusMemo.Get())
+			}
+			stage := func(a, b float32) float32 {
+				t := (app.lyricExpand.Get() - a) / (b - a)
+				t = max(0, min(1, t))
+				return t * t * (3 - 2*t)
+			}
+			sheet := ui.Box().Key("lyric_layer").PassThrough(func() bool {
+				// At rest closed the container sits exactly over the
+				// capsule; let clicks fall through to its controls.
+				return !app.lyricMoving.Get() && !app.ShowFullScreenLyric.Get()
+			}).Style(
+				style.Position(style.Absolute), style.Overflow(style.Clip),
+				style.Left(func() float32 { r, _ := expandRect(); return r.X }),
+				style.Top(func() float32 { r, _ := expandRect(); return r.Y }),
+				style.Width(func() float32 { r, _ := expandRect(); return r.W }),
+				style.Height(func() float32 { r, _ := expandRect(); return r.H }),
+				style.Radius(func() float32 { _, rad := expandRect(); return rad }),
+				// Card-dark base, crossfading in over the capsule's
+				// own controls in the first moments; the blurred-cover
+				// backdrop then fades in over it as it grows.
+				style.Background(func() style.Color {
+					return style.Hex("#26211D").Alpha(stage(0, 0.18))
 				}),
-				ui.Animate(&ui.Transition{Animation: anim.Immersive, Pose: true}),
 				style.Dynamic(func() style.Attr {
 					if app.lyricMoving.Get() {
-						return style.Shadow(style.BoxShadow{X: 0, Y: -6, Blur: 24, Color: style.RGBA(0, 0, 0, 0.24)})
+						return style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Color: style.RGBA(0, 0, 0, 0.32)})
 					}
-					return style.Radius(radiusMemo.Get())
+					return style.Attr{}
 				}),
 			)
 			sheet.Children(func() {
@@ -654,9 +726,29 @@ func (app *App) View() {
 					return app.lyricMoving.Get() || app.ShowFullScreenLyric.Get()
 				}, func() {
 					sigs := app.signals()
-					ui.Box().Label("歌词整页").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-						components.RenderLyricBackdrop(th, app.Player.CurrentSong, app.Images.GetBackdrop, &app.lyricBackdrop, sigs)
-						ui.Column().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					// Content pinned to the final full-window layout,
+					// counter-offset against the container so it does
+					// not relayout while the container grows.
+					ui.Box().Label("歌词整页").Style(
+						style.Position(style.Absolute),
+						style.Left(func() float32 { r, _ := expandRect(); return -r.X }),
+						style.Top(func() float32 { r, _ := expandRect(); return -r.Y }),
+						style.Width(func() float32 { return sizeReader.Get().Width }),
+						style.Height(func() float32 { return sizeReader.Get().Height }),
+					).Children(func() {
+						ui.Box().Style(
+							style.Position(style.Absolute), style.Top(0), style.Left(0),
+							style.Width(style.Fill), style.Height(style.Fill),
+							ui.LiveOpacity(func() float32 { return stage(0.25, 0.75) }),
+						).Children(func() {
+							components.RenderLyricBackdrop(th, app.Player.CurrentSong, app.Images.GetBackdrop, &app.lyricBackdrop, sigs)
+						})
+						ui.Column().Style(
+							style.Position(style.Absolute), style.Top(0), style.Left(0),
+							style.Width(style.Fill), style.Height(style.Fill),
+							ui.LiveOpacity(func() float32 { return stage(0.45, 0.9) }),
+							style.Y(func() float32 { return 24 * (1 - stage(0.45, 0.9)) }),
+						).Children(func() {
 							app.renderHeader(th, true)
 							ui.Box().Key("screen_lyrics").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 								ui.Show(app.largeLyric, func() {
@@ -698,6 +790,7 @@ func (app *App) renderLibrary(th *theme.Theme) {
 					app.Store.RunAsync(func() error { _, err := app.Store.CreatePlaylist("新建歌单", ""); return err }, app.requestRedraw)
 				}
 			},
+			app.sidebarChrome(th),
 		)
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
 			ui.Box().Key("content_stack").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
@@ -718,6 +811,7 @@ func (app *App) renderLibrary(th *theme.Theme) {
 }
 
 func (app *App) renderPlayerBar(th *theme.Theme, immersive bool) {
+	app.BarState.ExpandProgress = app.lyricExpand
 	state := &app.BarState
 	if immersive {
 		immState := app.BarState
@@ -859,44 +953,9 @@ func (app *App) renderHeader(th *theme.Theme, immersive bool) {
 		}
 	}
 
-	accountChipFn := func() *components.AccountChip {
-		if data := app.AccountState.Chip(); data != nil {
-			return &components.AccountChip{
-				Platform: data.Platform,
-				Nickname: data.Nickname,
-				Avatar:   data.Avatar,
-				Logo:     data.Logo,
-				VipLabel: data.VipLabel,
-			}
-		}
-		return nil
-	}
-
 	components.RenderHeader(
 		hdrTheme,
 		headerState,
-		accountChipFn,
-		app.ShowAccountMenu,
-		func() bool {
-			mode := app.ConfigMgr.LibraryModeValue()
-			return mode == "account" || (mode == "" && app.AccountState.LoggedIn())
-		},
-		app.Images.Get,
-		func(useAccount bool) {
-			mode := "local"
-			if useAccount {
-				mode = "account"
-			}
-			_ = app.ConfigMgr.UpdateAsync(func(cfg *store.AppConfig) { cfg.LibraryMode = mode })
-			app.requestRedraw()
-		},
-		func() {
-			if data := app.AccountState.Chip(); data != nil {
-				app.ShowAccountMenu.Set(false)
-				go views.LogoutAccount(app.PluginState, app.PluginMgr, app.ConfigMgr, data.Platform, app.requestRedraw)
-			}
-		},
-		app.submitSearch,
 		func() {
 			if fn := app.backAction(); fn != nil {
 				fn()
@@ -918,8 +977,54 @@ func (app *App) renderHeader(th *theme.Theme, immersive bool) {
 				app.OnClose()
 			}
 		},
-		func() { app.SelectedNav.Set("settings") },
 	)
+}
+
+func (app *App) sidebarChrome(th *theme.Theme) components.SidebarChrome {
+	return components.SidebarChrome{
+		HeaderState: &components.HeaderState{
+			SearchQuery:        app.HeaderState.SearchQuery,
+			SearchHistory:      app.ConfigMgr.SearchHistorySnapshot,
+			ClearSearchHistory: app.ConfigMgr.ClearSearchHistory,
+			OnClearHistory:     app.requestRedraw,
+			DataVer:            app.dataVer,
+		},
+		Account: func() *components.AccountChip {
+			if data := app.AccountState.Chip(); data != nil {
+				return &components.AccountChip{
+					Platform: data.Platform,
+					Nickname: data.Nickname,
+					Avatar:   data.Avatar,
+					Logo:     data.Logo,
+					VipLabel: data.VipLabel,
+				}
+			}
+			return nil
+		},
+		AccountMenuOpen: app.ShowAccountMenu,
+		AccountMode: func() bool {
+			mode := app.ConfigMgr.LibraryModeValue()
+			return mode == "account" || (mode == "" && app.AccountState.LoggedIn())
+		},
+		GetImage: app.Images.Get,
+		OnAccountMode: func(useAccount bool) {
+			mode := "local"
+			if useAccount {
+				mode = "account"
+			}
+			_ = app.ConfigMgr.UpdateAsync(func(cfg *store.AppConfig) { cfg.LibraryMode = mode })
+			app.requestRedraw()
+		},
+		OnAccountLogout: func() {
+			if data := app.AccountState.Chip(); data != nil {
+				app.ShowAccountMenu.Set(false)
+				go views.LogoutAccount(app.PluginState, app.PluginMgr, app.ConfigMgr, data.Platform, app.requestRedraw)
+			}
+		},
+		OnSearch:       app.submitSearch,
+		OnSettings:     func() { app.SelectedNav.Set("settings") },
+		SettingsActive: func() bool { return app.SelectedNav.Get() == "settings" },
+	}
 }
 
 func (app *App) pageKeyReactive() string {

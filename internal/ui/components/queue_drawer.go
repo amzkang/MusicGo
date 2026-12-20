@@ -135,6 +135,7 @@ func renderQueueDrawer(
 					listEl = ui.List(entriesMemo, func(e player.QueueEntry) uint64 { return e.ID }, func(entry player.QueueEntry, r ui.ListRow) {
 						renderQueueEntry(th, entry, r, snapMemo, eng, sigs, getImage, st, redraw)
 					}).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(0, 12, 0, 12))
+					listEl.Scrollbars(false)
 					listEl.Key("queue_list").Label("队列歌曲列表").OnDrop(func(dragged queueDrag, _ ui.Point) {
 						eng.MoveQueueEntry(uint64(dragged), 0)
 					})

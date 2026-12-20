@@ -233,7 +233,7 @@ func RenderPluginManager(
 		}
 	}
 
-	ui.ScrollView().
+	ui.ScrollView().Scrollbars(false).
 		Style(style.Width(style.Fill), style.Height(style.Fill), components.PagePaddingAttr(), style.Gap(14)).
 		Children(func() {
 			// 1. Installed plugins & Counter

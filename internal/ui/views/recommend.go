@@ -314,46 +314,7 @@ func RenderRecommend(
 				return nil
 			}
 			renderRecommendationHero(th, getHeroBackdrop, func(artSize, titleSize float32) {
-				// Left: Editorial album cover (with subtle calendar stamp on 每日推荐)
-				coverBox := ui.Box().Label("推荐唱片封面").
-					Style(
-						style.Width(artSize), style.Height(artSize), style.NoShrink(true),
-						style.Radius(theme.RadiusLg), style.Overflow(style.Clip), style.Background(th.ActiveBg),
-						style.Shadow(th.CardShadow()),
-						style.Align(style.Center), style.Justify(style.Center),
-					)
-				coverBox.Children(func() {
-					ui.Dynamic(func() {
-						songs := snapMemo.Get().Songs
-						art := ""
-						if len(songs) > 0 {
-							art = songs[0].Artwork
-						}
-						components.CoverImage(getImage, art, ui.Cover, 0, icons.Album, artSize*0.24, heroMuted)
-					})
-					ui.Show(func() bool { return snapMemo.Get().Category == 0 }, func() {
-						now := time.Now()
-						weekdays := []string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}
-						ui.Column().Style(
-							style.Position(style.Absolute), style.Top(0), style.Left(0),
-							style.Width(style.Fill), style.Height(style.Fill),
-							style.Background(style.RGBA(16, 16, 18, 0.36)),
-							style.Align(style.Center), style.Justify(style.Center), style.Gap(2),
-						).Children(func() {
-							ui.Text(weekdays[now.Weekday()]).Style(
-								style.FontSize(11), style.LetterSpacing(1.2),
-								style.TextColor(style.Hex("#FCFBF9").Alpha(0.86)),
-							)
-							ui.Text(fmt.Sprintf("%d", now.Day())).Style(
-								style.Font(theme.DisplaySerifFont),
-								style.FontSize(artSize*0.40), style.FontWeight(style.Regular),
-								style.LineHeight(1.0), style.TextColor(style.Hex("#FCFBF9")),
-							)
-						})
-					})
-				})
-
-				// Right: Editorial eyebrow, serif title, concise summary & pill CTAs
+				// Left: kicker, huge title, summary & pill CTAs over the tint field
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(8)).Children(func() {
 					ui.Text(func() string {
 						cat := snapMemo.Get().Category
@@ -367,7 +328,7 @@ func RenderRecommend(
 							return labels[cat]
 						}
 						return "发现音乐"
-					}).Style(style.FontSize(12), style.FontWeight(style.Medium), style.LetterSpacing(1.4), style.TextColor(th.KickerColor()), style.SingleLine(true), style.Ellipsis("…"))
+					}).Style(style.FontSize(12), style.FontWeight(style.Bold), style.LetterSpacing(2.2), style.TextColor(th.KickerColor()), style.SingleLine(true), style.Ellipsis("…"))
 
 					ui.Text(func() string {
 						titles := []string{"每日推荐", "大家都在听", "新歌首发", "岁月留声", "安静听一会"}
@@ -377,8 +338,8 @@ func RenderRecommend(
 						}
 						return "发现音乐"
 					}).Style(
-						style.Font(theme.DisplaySerifFont), style.FontSize(titleSize+4), style.FontWeight(style.Regular),
-						style.LetterSpacing(-0.6), style.TextColor(heroText), style.SingleLine(true), style.Ellipsis("…"),
+						style.FontSize(titleSize), style.FontWeight(style.Bold),
+						style.LetterSpacing(-1.2), style.LineHeight(1.05), style.TextColor(heroText), style.SingleLine(true), style.Ellipsis("…"),
 					)
 
 					ui.Text(func() string {
@@ -462,6 +423,45 @@ func RenderRecommend(
 						})
 					})
 				})
+				// Right: large artwork card over the tint field (with subtle calendar stamp on 每日推荐)
+				coverBox := ui.Box().Label("推荐唱片封面").
+					Style(
+						style.Width(artSize), style.Height(artSize), style.NoShrink(true),
+						style.Radius(12), style.Overflow(style.Clip), style.Background(th.ActiveBg),
+						style.Shadow(style.BoxShadow{X: 0, Y: 16, Blur: 40, Color: style.RGBA(40, 20, 12, 0.28)}),
+						style.Align(style.Center), style.Justify(style.Center),
+					)
+				coverBox.Children(func() {
+					ui.Dynamic(func() {
+						songs := snapMemo.Get().Songs
+						art := ""
+						if len(songs) > 0 {
+							art = songs[0].Artwork
+						}
+						components.CoverImage(getImage, art, ui.Cover, 0, icons.Album, artSize*0.24, heroMuted)
+					})
+					ui.Show(func() bool { return snapMemo.Get().Category == 0 }, func() {
+						now := time.Now()
+						weekdays := []string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}
+						ui.Column().Style(
+							style.Position(style.Absolute), style.Top(0), style.Left(0),
+							style.Width(style.Fill), style.Height(style.Fill),
+							style.Background(style.RGBA(16, 16, 18, 0.36)),
+							style.Align(style.Center), style.Justify(style.Center), style.Gap(2),
+						).Children(func() {
+							ui.Text(weekdays[now.Weekday()]).Style(
+								style.FontSize(11), style.LetterSpacing(1.2),
+								style.TextColor(style.Hex("#FCFBF9").Alpha(0.86)),
+							)
+							ui.Text(fmt.Sprintf("%d", now.Day())).Style(
+								style.Font(theme.DisplaySerifFont),
+								style.FontSize(artSize*0.40), style.FontWeight(style.Regular),
+								style.LineHeight(1.0), style.TextColor(style.Hex("#FCFBF9")),
+							)
+						})
+					})
+				})
+
 			})
 
 			// Category tabs & quick search tags
@@ -499,6 +499,8 @@ func RenderRecommend(
 					})
 				})
 			})
+
+			renderSongColumnHeader(th)
 
 			// Loading / Error / Empty banners
 			ui.Dynamic(func() {
@@ -547,7 +549,7 @@ func RenderRecommend(
 				}
 			})
 		})
-	}).Style(
+	}).Scrollbars(false).Style(
 		style.Grow(1), style.MinHeight(0), style.Width(style.Fill),
 		style.Dynamic(func() style.Attr {
 			pad := components.PagePadding()

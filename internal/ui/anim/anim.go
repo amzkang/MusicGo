@@ -25,9 +25,17 @@ var (
 	Quick = ui.Animation{Duration: 140 * time.Millisecond, Ease: inCurve}
 	// Normal is something appearing or going: a page, a panel.
 	Normal = ui.Animation{Duration: 240 * time.Millisecond, Ease: inCurve}
-	// Immersive is the selected B prototype: the entire lyric page slides
-	// over the library in 800ms, with the artwork travelling independently.
-	Immersive = ui.Animation{Duration: 800 * time.Millisecond, Ease: ui.CubicBezier(0.22, 0.7, 0.2, 1)}
+	// Immersive is the container transform: the player capsule itself
+	// grows into the lyric page, Apple Music style. One spring drives
+	// the container rect, the travelling artwork and the staged fades,
+	// with only a restrained overshoot as it settles full-screen.
+	Immersive = ui.Animation{Spring: ui.SpringOptions{Duration: 650 * time.Millisecond, Bounce: 0.15}}
+	// ImmersiveClose shrinks the page back into the capsule on the same
+	// curve, a little quicker, so it feels like it snaps home.
+	ImmersiveClose = ui.Animation{Spring: ui.SpringOptions{Duration: 550 * time.Millisecond, Bounce: 0.15}}
+	// CoverPress is the artwork dipping slightly under the pointer
+	// before the capsule starts expanding.
+	CoverPress = ui.Animation{Spring: ui.SpringOptions{Duration: 200 * time.Millisecond, Bounce: 0.1}}
 	// Leave is how what goes out does it.
 	Leave = ui.Animation{Duration: 180 * time.Millisecond, Ease: outCurve}
 	// Press is how a control leans in while the pointer holds it, and how
