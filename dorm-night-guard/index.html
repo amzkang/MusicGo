@@ -1,0 +1,1275 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>宿舍守夜人</title>
+<style>
+html,body{margin:0;padding:0;background:#0b0e1a;height:100%;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;font-family:"PingFang SC","Microsoft YaHei",sans-serif}
+#wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+canvas{display:block;border-radius:6px;box-shadow:0 0 60px rgba(0,0,0,.7)}
+#overlay{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(6,8,18,.72);z-index:5}
+#card{background:#171c33;border:2px solid #39406e;border-radius:18px;padding:22px;width:min(92vw,480px);max-height:92vh;overflow:auto;color:#e8ecff;box-shadow:0 20px 60px rgba(0,0,0,.6)}
+#card h2{margin:0 0 8px;font-size:22px}
+#card p{margin:6px 0;font-size:14px;line-height:1.55;color:#b9c3e8}
+#card textarea{width:100%;box-sizing:border-box;height:84px;border-radius:10px;border:1px solid #39406e;background:#0e1226;color:#cfe0ff;padding:8px;font-size:12px;word-break:break-all}
+#card button{display:block;width:100%;margin:8px 0;padding:13px;border:0;border-radius:12px;background:#3d5afe;color:#fff;font-size:16px;font-weight:700;cursor:pointer}
+#card button.ghost2{background:#262d52}
+#card button:disabled{opacity:.45}
+.row{display:flex;gap:8px}.row button{flex:1}
+#mpStatus{color:#ffd94d;font-weight:700}
+</style></head><body>
+<div id="wrap"><canvas id="cv" width="720" height="1280"></canvas></div>
+<div id="overlay"><div id="card"></div></div>
+<script>
+'use strict';
+/* 《宿舍守夜人》v21 —— 原创名称/美术/文案；玩法结构借鉴同类宿舍守夜塔防（调研见 RESEARCH.md）：
+   大地图跑房占床、躺床产金、游戏机产电、地板格建造、鬼逐间破门升级、伥鬼、双人联机(WebRTC手动信令)。 */
+const W=720,H=1280,cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+function fit(){const vw=window.visualViewport?visualViewport.width:innerWidth,vh=window.visualViewport?visualViewport.height:innerHeight;const s=Math.min(vw/W,vh/H);cv.style.width=(W*s)+'px';cv.style.height=(H*s)+'px';}
+addEventListener('resize',fit);fit();
+const clamp=(v,a,b)=>v<a?a:v>b?b:v,rnd=(a,b)=>a+Math.random()*(b-a),irnd=(a,b)=>Math.floor(rnd(a,b+1));
+const dist=(x1,y1,x2,y2)=>Math.hypot(x2-x1,y2-y1);
+function rr(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();}
+function lg(x1,y1,x2,y2,stops){const g=ctx.createLinearGradient(x1,y1,x2,y2);for(const[o,c]of stops)g.addColorStop(o,c);return g;}
+function txt(t,x,y,size,color,align,weight){ctx.font=(weight||'bold')+' '+size+'px "PingFang SC","Microsoft YaHei",sans-serif';ctx.textAlign=align||'center';ctx.textBaseline='middle';ctx.fillStyle=color;ctx.fillText(t,x,y);}
+let AC=null,muted=false,lastShotSnd=0;
+function audio(){if(!AC){try{AC=new (window.AudioContext||window.webkitAudioContext)();}catch(e){}}if(AC&&AC.state==='suspended')AC.resume();}
+function tone(f,d,type,vol,slide){if(!AC||muted)return;const t=AC.currentTime,o=AC.createOscillator(),g=AC.createGain();o.type=type||'sine';o.frequency.setValueAtTime(f,t);if(slide)o.frequency.exponentialRampToValueAtTime(Math.max(30,f+slide),t+d);g.gain.setValueAtTime(vol||.12,t);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g);g.connect(AC.destination);o.start(t);o.stop(t+d);}
+function noiseS(d,vol,fc){if(!AC||muted)return;const t=AC.currentTime,len=AC.sampleRate*d,buf=AC.createBuffer(1,len,AC.sampleRate),ch=buf.getChannelData(0);for(let i=0;i<len;i++)ch[i]=(Math.random()*2-1)*(1-i/len);const s=AC.createBufferSource();s.buffer=buf;const f=AC.createBiquadFilter();f.type='lowpass';f.frequency.value=fc||800;const g=AC.createGain();g.gain.value=vol;s.connect(f);f.connect(g);g.connect(AC.destination);s.start(t);}
+const sfx={build(){tone(520,.09,'triangle',.1,240);},coin(){tone(990,.07,'square',.05,420);},
+ deny(){tone(200,.15,'square',.06);},hit(){noiseS(.12,.16,420);tone(70,.14,'sine',.16,-25);},
+ shot(){const n=performance.now();if(n-lastShotSnd<90)return;lastShotSnd=n;noiseS(.05,.04,3500);},
+ ghost(){tone(620,.5,'sawtooth',.045,-380);},die(){tone(300,.6,'sawtooth',.09,-240);},
+ skill(){tone(180,.4,'sawtooth',.1,300);},
+ win(){[523,659,784,1046].forEach((f,i)=>setTimeout(()=>tone(f,.28,'triangle',.11),i*130));},
+ lose(){[392,330,262,196].forEach((f,i)=>setTimeout(()=>tone(f,.34,'triangle',.11),i*160));}};
+
+/* ===== 建筑定义（机制借鉴原版：炮台/游戏机/维修台/矿/高科技/黑科技） ===== */
+const BLD={
+ gun:   {name:'机枪炮台',icon:'🔫',gold:60, power:0,  desc:'单体速射',turret:1,dmg:15,rate:2.2,range:305,color:'#ffb84d'},
+ frost: {name:'冰霜炮台',icon:'❄️',gold:80, power:0,  desc:'命中减速鬼',turret:1,dmg:11,rate:1.2,range:295,color:'#7fd8ff'},
+ tesla: {name:'电弧炮台',icon:'⚡',gold:90, power:35, desc:'高伤·连锁',turret:1,dmg:48,rate:.8,range:315,color:'#c39bff'},
+ arcade:{name:'游戏机',  icon:'🕹️',gold:180,power:0,  desc:'持续产电力',color:'#7dd87d'},
+ repair:{name:'维修台',  icon:'🔧',gold:0,  power:45, desc:'自动修门',color:'#8be0a4'},
+ mine:  {name:'矿机',    icon:'⛏️',gold:0,  power:55, desc:'电力换金币',color:'#ffd94d'},
+ talis: {name:'符咒台',  icon:'🧧',gold:0,  power:65, desc:'概率反制鬼技能',color:'#ff9e7a'},
+ fridge:{name:'冰箱',    icon:'🧊',gold:0,  power:85, desc:'鬼攻速-18%',color:'#a8e6ff'},
+ shield:{name:'能量罩',  icon:'🛡️',gold:0,  power:70, desc:'房门护盾',color:'#9ecbff'},
+ trap:  {name:'诱捕网',  icon:'🕸️',gold:0,  power:115,desc:'网住残血/逃跑的鬼',color:'#d8b4ff'},
+ amp:   {name:'加速器',  icon:'🚀',gold:0,  power:145,desc:'炮台射速+35%',color:'#ffb0d8'},
+ watch: {name:'瞭望塔',  icon:'🔭',gold:0,  power:55, desc:'炮台射程+30%',color:'#c8d8ff'},
+ atm:   {name:'取款机',  icon:'🏧',gold:0,  power:75, desc:'炮台命中偷金币',color:'#ffe89a'}
+};
+const BLD_ORDER=['gun','frost','tesla','arcade','repair','mine','talis','fridge','shield','trap','amp','watch','atm'];
+const NAMES=['你','好友','阿强','小红','大壮','小丽'];
+const SKINS=['#ffd9b3','#ffe3c2','#f2c094','#ffe3c2','#e8b088','#ffd9b3'];
+const SHIRTS=['#4da3ff','#ff7a7a','#ffb84d','#ff9ecb','#7dd87d','#c39bff'];
+const HAIR=['#2b2118','#5a3421','#17130f','#3a2418','#241a12','#6b6b6b'];
+const ROOM_WALL=['#3d4a7a','#4e3f6e','#335e5e','#6b4252','#3f6b48','#5e5636','#42547a','#5e426b','#365e52','#6b5040','#4a5e36','#50405e'];
+const ROOM_FLOOR=['#8a6f4d','#7d6248','#93765a','#84684a'];
+const TILE=64,COLS=30,ROWS=28,MAPW=COLS*TILE,MAPH=ROWS*TILE;
+const VIEW_Y=104,VIEW_H=840,PANEL_Y=944;
+const PREP_T=30,MATCH_T=480; // 开局抢房30秒；单局最长8分钟（原版15-20分钟，本作压缩）
+/* 12间房：ABC列×1234行，大小不一（原版格子数不同） */
+const COLX=[1,11,21],COLW=[8,7,8],ROWY=[1,8,15,22],ROWH=[6,6,6,5];
+function roomRect(i){const c=i%3,r=(i/3)|0;return{x0:COLX[c],y0:ROWY[r],w:COLW[c],h:ROWH[r],col:c,row:r};}
+function roomLabel(i){return 'ABC'[i%3]+(((i/3)|0)+1);}
+let G=null,buttons=[],shake=0,flashFx=0,time=0,pressFx=null;
+const keys={};let joy={active:false,id:-1,ox:0,oy:0,dx:0,dy:0};
+let cam={x:MAPW/2,y:MAPH/2,follow:true};
+let myIdx=0; // 本机控制的住户下标（单机/房主=0，客人=1）
+
+function newRoom(i){
+  const g=roomRect(i);
+  const doorTx=g.x0+((g.w/2)|0),doorTy=g.row<3?g.y0+g.h-1:g.y0;
+  const frontTy=g.row<3?doorTy+1:doorTy-1;
+  const blocked=new Set();
+  const pats=[[[6,1]],[[1,4],[5,1]],[[6,4]],[[1,1]],[[5,4],[1,2]],[],[[6,2]],[[1,4]],[[5,1]],[[6,1],[1,3]],[],[[5,3]]];
+  for(const[dx,dy]of pats[i])if(dx<g.w-1&&dy<g.h-1)blocked.add((g.x0+dx)+','+(g.y0+dy));
+  return{idx:i,...g,label:roomLabel(i),wall:ROOM_WALL[i],floor:ROOM_FLOOR[i%4],
+    doorTx,doorTy,frontTx:doorTx,frontTy,bedTx:g.x0+1,bedTy:g.y0+1,
+    owner:-1,alive:true,doorLvl:1,doorMax:520,doorHp:520,shield:0,shieldCd:0,doorOpen:true,bedLvl:1,
+    blds:new Map(),blocked,aiT:rnd(2,5),zzz:rnd(0,6),hitFx:0,lastHitT:-99};
+}
+function tileKey(tx,ty){return tx+','+ty;}
+function roomAtTile(tx,ty){for(const r of G.rooms){if(tx>=r.x0&&tx<r.x0+r.w&&ty>=r.y0&&ty<r.y0+r.h)return r;}return null;}
+function isWallTile(tx,ty){
+  if(tx<0||ty<0||tx>=COLS||ty>=ROWS)return true;
+  const r=roomAtTile(tx,ty);if(!r)return false;
+  if(tx===r.doorTx&&ty===r.doorTy)return false;
+  return tx===r.x0||tx===r.x0+r.w-1||ty===r.y0||ty===r.y0+r.h-1;
+}
+function walkable(tx,ty,who){
+  if(isWallTile(tx,ty))return false;
+  const r=roomAtTile(tx,ty);
+  if(r&&tx===r.doorTx&&ty===r.doorTy){
+    if(r.owner<0||r.doorOpen||r.doorHp<=0)return true;
+    if(who===r.owner)return true;
+    return false;
+  }
+  if(r&&r.owner>=0&&who!==r.owner&&who!==-2&&who!==-3)return false;
+  if(r&&(who===-2||who===-3)&&r.doorHp>0&&r.owner>=0)return false;
+  return true;
+}
+function findPath(sx,sy,tx,ty,who){
+  const sk=tileKey(sx,sy),tk=tileKey(tx,ty);if(sk===tk)return[];
+  const prev=new Map([[sk,null]]),q=[[sx,sy]];
+  while(q.length){const[cx,cy]=q.shift();
+    for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){const nx=cx+dx,ny=cy+dy,k=tileKey(nx,ny);
+      if(prev.has(k)||!walkable(nx,ny,who))continue;prev.set(k,[cx,cy]);
+      if(k===tk){const path=[];let cur=[nx,ny];while(cur){path.unshift(cur);cur=prev.get(tileKey(cur[0],cur[1]));}path.shift();return path;}
+      q.push([nx,ny]);}}
+  return null;
+}
+function occRoom(o){return o&&o.room>=0?G.rooms[o.room]:null;}
+function myRoom(){return occRoom(G.occupants[myIdx]);}
+function bedIncome(r){return 3*Math.pow(1.85,r.bedLvl-1);}          // 床每级收益近翻倍（原版指数增长）
+function arcadePower(b){return .8*Math.pow(1.8,b.lvl-1);}           // 游戏机产电
+function mineGold(b){return 7*Math.pow(2.1,b.lvl-1);}               // 矿产金（铜→银→金→钻）
+function mineName(lvl){return['铜矿','银矿','金矿','钻石矿','星钻矿'][Math.min(4,lvl-1)];}
+function roomBld(r,type){let n=0;for(const b of r.blds.values())if(b.type===type)n++;return n;}
+function say(m,dur){G.msg=m;G.msgT=dur||3;}
+function floater(x,y,t,color,size){if(G.floaters.length>70)G.floaters.shift();G.floaters.push({x,y,t,color:color||'#fff',size:size||20,age:0,life:1.1});}
+function burst(x,y,color,n,spd,size){if(G.parts.length>420)return;for(let i=0;i<n;i++){const a=rnd(0,Math.PI*2),s=rnd(spd*.3,spd);G.parts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-40,age:0,life:rnd(.35,.9),color,size:rnd(size*.5,size)});}}
+function newOccupant(i,x,y,isAI){return{idx:i,name:NAMES[i],skin:SKINS[i],shirt:SHIRTS[i],hair:HAIR[i],
+  x,y,vx:0,vy:0,face:1,walkPh:rnd(0,6),state:'walk',room:-1,path:null,pathI:0,alive:true,targetRoom:-1,
+  isAI:!!isAI,gold:150,power:0,repairCd:0,earned:0,built:0,thinkT:rnd(0,1),chang:false};}
+function newGame(mode){
+  G={state:'start',mode:mode||'classic',phaseT:0,matchT:0,rooms:[],occupants:[],ghosts:[],changs:[],projs:[],
+     parts:[],floaters:[],fx:[],sel:null,drops:[],dropT:70,
+     dispGold:150,dispPower:0,speed:1,paused:false,kills:0,msg:'',msgT:0,loseWhy:'',winWhy:'',
+     stats:{built:0,repaired:0},over:false};
+  for(let i=0;i<12;i++)G.rooms.push(newRoom(i));
+  const cx=10*TILE,cy=14.5*TILE;
+  for(let i=0;i<6;i++)G.occupants.push(newOccupant(i,cx+(i-2.5)*68,cy,i>=2));
+  cam.x=cx;cam.y=cy;cam.follow=true;
+}
+newGame('classic');
+function startRun(mode,humanCount){
+  newGame(mode);
+  G.humanCount=humanCount||1;
+  G.occupants[1].isAI=G.humanCount<2;
+  if(G.humanCount<2)G.occupants[1].name='阿明';
+  const pool=[0,1,2,3,4,5,6,7,8,9,10,11].sort(()=>Math.random()-.5);
+  for(let i=0;i<6;i++)if(G.occupants[i].isAI)G.occupants[i].targetRoom=pool[i];
+  G.state='prep';G.phaseT=PREP_T;G.matchT=0;
+  say('🏃 30秒内跑进空房关门上床！留在走廊会被抓',5);
+}
+function startNight(){
+  G.state='night';G.phaseT=MATCH_T;
+  for(const r of G.rooms)if(r.owner>=0)r.doorOpen=false;
+  spawnGhost();
+  const me=G.occupants[myIdx];
+  say(me.state==='sleep'?'🌙 猎梦者出门了，躺平发育！':'🌙 猎梦者出门了，你还在走廊，快进房！',4);
+  sfx.ghost();
+}
+function claimRoom(occ,room){
+  if(room.owner>=0&&room.owner!==occ.idx)return false;
+  if(occ.room>=0&&occ.room!==room.idx){const old=G.rooms[occ.room];old.owner=-1;old.doorOpen=true;}
+  room.owner=occ.idx;occ.room=room.idx;room.doorOpen=false;
+  return true;
+}
+function trySleep(occ){
+  if(occ.state==='sleep'||!occ.alive)return false;
+  const r=roomAtTile(Math.floor(occ.x/TILE),Math.floor(occ.y/TILE));
+  if(!r)return false;
+  if(r.owner>=0&&r.owner!==occ.idx)return false;
+  if(dist(occ.x,occ.y,(r.bedTx+.5)*TILE,(r.bedTy+.5)*TILE)>TILE*1.9)return false;
+  claimRoom(occ,r);occ.state='sleep';occ.x=(r.bedTx+.5)*TILE;occ.y=(r.bedTy+.55)*TILE;
+  if(occ.idx===myIdx){sfx.coin();say('🛏️ 躺下了！产金中，点地板格建造',3.5);}
+  return true;
+}
+function getUp(occ){
+  if(occ.state!=='sleep')return;
+  const r=occRoom(occ);occ.state='walk';if(r){occ.y=(r.bedTy+1.6)*TILE;r.doorOpen=true;}
+  if(occ.idx===myIdx)say(G.state==='night'?'⚠️ 下床了：不产金，鬼能抓到你！':'起床了',3);
+}
+/* ===== 建造/升级（房主权威：联机时客人发请求到房主执行） ===== */
+function doorCost(r){return{gold:Math.round(70*Math.pow(2,r.doorLvl-1)),power:r.doorLvl>=5?Math.round(40*Math.pow(1.9,r.doorLvl-5)):0};}
+function doorName(r){return r.doorLvl<=5?'铁门':'钢门';}
+function bedCost(r){return Math.round(75*Math.pow(2.05,r.bedLvl-1));}
+function bldUpCost(b){const base=BLD[b.type];return{gold:Math.round((base.gold||40)*Math.pow(1.9,b.lvl)),power:Math.round((base.power||0)*Math.pow(1.9,b.lvl))};}
+function canPay(occ,c){return occ.gold>=(c.gold||0)&&occ.power>=(c.power||0);}
+function pay(occ,c){occ.gold-=(c.gold||0);occ.power-=(c.power||0);}
+function costText(c){const p=[];if(c.gold)p.push('🪙'+c.gold);if(c.power)p.push('⚡'+c.power);return p.join(' ')||'免费';}
+function denyFor(occ,c){
+  if(occ.idx!==myIdx)return;
+  say(occ.power<(c.power||0)?'⚡ 电力不够！先建游戏机产电':'💸 金币不够！升级床铺赚更快');sfx.deny();
+}
+function freeTiles(r){
+  const out=[];
+  for(let ty=r.y0+1;ty<r.y0+r.h-1;ty++)for(let tx=r.x0+1;tx<r.x0+r.w-1;tx++){
+    const k=tileKey(tx,ty);
+    if(k===tileKey(r.bedTx,r.bedTy)||r.blocked.has(k)||r.blds.has(k))continue;
+    out.push([tx,ty]);
+  }
+  return out;
+}
+function actBuyDoor(occ){const r=occRoom(occ);if(!r||!occ.alive)return false;
+  const c=doorCost(r);if(!canPay(occ,c)){denyFor(occ,c);return false;}
+  pay(occ,c);r.doorLvl++;r.doorMax=Math.round(520*Math.pow(1.82,r.doorLvl-1));r.doorHp=r.doorMax; // 升级回满血（原版）
+  if(occ.idx===myIdx){sfx.build();say('🚪 '+doorName(r)+' Lv'+r.doorLvl+'，血量回满');}
+  burst((r.doorTx+.5)*TILE,(r.doorTy+.5)*TILE,'#ffd94d',16,110,4);return true;}
+function actBuyBed(occ){const r=occRoom(occ);if(!r||!occ.alive)return false;
+  const c={gold:bedCost(r)};if(!canPay(occ,c)){denyFor(occ,c);return false;}
+  pay(occ,c);r.bedLvl++;
+  if(occ.idx===myIdx){sfx.coin();say('🛏️ 床铺 Lv'+r.bedLvl+'，'+bedIncome(r).toFixed(0)+' 金/秒');}
+  burst((r.bedTx+.5)*TILE,(r.bedTy+.5)*TILE,'#ffd94d',16,90,4);return true;}
+function actRepair(occ){const r=occRoom(occ);if(!r||!occ.alive||occ.repairCd>0)return false;
+  if(r.doorHp>=r.doorMax-1){if(occ.idx===myIdx)say('房门完好，不用修');return false;}
+  const c={gold:Math.round(40+r.doorLvl*18)};if(!canPay(occ,c)){denyFor(occ,c);return false;}
+  pay(occ,c);occ.repairCd=6;if(occ.idx===myIdx)G.stats.repaired++;
+  const heal=r.doorMax*.3;r.doorHp=Math.min(r.doorMax,r.doorHp+heal);
+  if(occ.idx===myIdx)sfx.build();
+  burst((r.doorTx+.5)*TILE,(r.doorTy+.5)*TILE,'#7dd87d',18,100,4);
+  floater((r.doorTx+.5)*TILE,r.doorTy*TILE,'+'+Math.round(heal),'#7dd87d',26);return true;}
+function actBuild(occ,tx,ty,type){
+  const r=occRoom(occ);if(!r||!occ.alive||!BLD[type])return false;
+  if(tx<=r.x0||tx>=r.x0+r.w-1||ty<=r.y0||ty>=r.y0+r.h-1)return false;
+  const k=tileKey(tx,ty);
+  if(r.blds.has(k)||r.blocked.has(k)||k===tileKey(r.bedTx,r.bedTy))return false;
+  const c={gold:BLD[type].gold,power:BLD[type].power};
+  if(!canPay(occ,c)){denyFor(occ,c);return false;}
+  pay(occ,c);
+  r.blds.set(k,{type,lvl:1,cd:rnd(0,.3),angle:0,muzzle:0,tx,ty,pop:0,trapCd:0});
+  occ.built++;if(occ.idx===myIdx){G.stats.built++;sfx.build();say(BLD[type].icon+' '+BLD[type].name+' 已建好');}
+  burst((tx+.5)*TILE,(ty+.5)*TILE,BLD[type].color,18,110,4);return true;
+}
+function actUpgradeBld(occ,tx,ty){
+  const r=occRoom(occ);if(!r||!occ.alive)return false;
+  const b=r.blds.get(tileKey(tx,ty));if(!b||b.lvl>=8)return false;
+  const c=bldUpCost(b);if(!canPay(occ,c)){denyFor(occ,c);return false;}
+  pay(occ,c);b.lvl++;b.pop=0;
+  if(occ.idx===myIdx){sfx.build();say(BLD[b.type].name+' 升到 Lv'+b.lvl);}
+  burst((tx+.5)*TILE,(ty+.5)*TILE,BLD[b.type].color,16,100,4);return true;
+}
+function actSellBld(occ,tx,ty){ // 拆除返还一半金币（原版可拆换资源）
+  const r=occRoom(occ);if(!r||!occ.alive)return false;
+  const k=tileKey(tx,ty),b=r.blds.get(k);if(!b)return false;
+  occ.gold+=Math.round(BLD[b.type].gold*.5*b.lvl);r.blds.delete(k);
+  if(occ.idx===myIdx){sfx.coin();say('已拆除 '+BLD[b.type].name);}
+  return true;
+}
+
+/* ===== 移动/碰撞 ===== */
+function moveEntity(e,dx,dy,who){
+  const rad=15;
+  const tryMove=(nx,ny)=>{
+    for(const[ox,oy]of[[0,0],[0,-rad],[0,rad],[-rad,0],[rad,0],[-rad*.7,-rad*.7],[rad*.7,rad*.7]]){
+      if(!walkable(Math.floor((nx+ox)/TILE),Math.floor((ny+oy)/TILE),who))return false;
+    }return true;};
+  if(tryMove(e.x+dx,e.y))e.x+=dx;
+  if(tryMove(e.x,e.y+dy))e.y+=dy;
+}
+function followPath(e,dt,spd,who){
+  if(!e.path||e.pathI>=e.path.length)return true;
+  const[tx,ty]=e.path[e.pathI],gx=(tx+.5)*TILE,gy=(ty+.5)*TILE;
+  const d=dist(e.x,e.y,gx,gy);
+  if(d<8){e.pathI++;return e.pathI>=e.path.length;}
+  const step=Math.min(spd*dt,d),vx=(gx-e.x)/d*step,vy=(gy-e.y)/d*step;
+  e.face=vx<0?-1:1;e.walkPh+=dt*11;moveEntity(e,vx,vy,who);
+  return false;
+}
+function setPath(e,tx,ty,who){e.path=findPath(Math.floor(e.x/TILE),Math.floor(e.y/TILE),tx,ty,who);e.pathI=0;return !!e.path;}
+
+/* ===== 猎梦者（鬼）：打门升级、狂暴/震撼技能、低血逃跑回血、捡装备 ===== */
+function spawnGhost(){
+  const side=Math.random()<.5;
+  const g={x:side?9.5*TILE:19.5*TILE,y:14.5*TILE,hp:4600,maxHp:4600,
+    dmg:41,spd:126,target:-1,state:'hunt',path:null,pathI:0,atkCd:0,stunT:0,rootT:0,slowT:0,slowAmt:0,
+    lvl:1,xp:0,face:1,walkPh:0,hitFx:0,dead:false,thinkT:0,
+    rageCd:26,rageT:0,shockCd:44,equip:{atk:0,spd:0,armor:0},retreats:0};
+  G.ghosts.push(g);pickTarget(g,true);
+}
+function ghostXpNeed(g){return 500+g.lvl*420;}
+function ghostGainXp(g,n){
+  g.xp+=n;
+  while(g.xp>=ghostXpNeed(g)){g.xp-=ghostXpNeed(g);g.lvl++;
+    g.maxHp=Math.round(g.maxHp*1.16);g.hp=Math.min(g.maxHp,g.hp+g.maxHp*.14);g.dmg*=1.2;g.spd*=1.025;
+    floater(g.x,g.y-64,'👻 猎梦者 Lv'+g.lvl,'#ff8a8a',26);sfx.ghost();
+    if(g.lvl===3||g.lvl===6)say('👻 猎梦者升到 Lv'+g.lvl+'，攻击和血量都涨了！',3.5);}
+}
+function pickTarget(g,first){
+  // 走廊里的人优先抓
+  const corridor=G.occupants.filter(o=>o.alive&&o.state==='walk'&&!roomAtTile(Math.floor(o.x/TILE),Math.floor(o.y/TILE)));
+  if(corridor.length&&G.state==='night'){g.target=-9;g.state='chase';g.chaseIdx=corridor[0].idx;return;}
+  const occ=G.rooms.filter(r=>r.owner>=0&&r.alive&&G.occupants[r.owner].alive);
+  if(!occ.length){g.target=-1;return;}
+  let best=null,bs=-1e9;
+  for(const r of occ){
+    let s=rnd(0,40)-dist(g.x,g.y,(r.frontTx+.5)*TILE,(r.frontTy+.5)*TILE)*.045-(r.doorHp/r.doorMax)*120-r.doorLvl*26;
+    if(first&&r.owner===myIdx)s-=240;
+    if(s>bs){bs=s;best=r;}
+  }
+  g.target=best.idx;g.state='hunt';g.path=null;
+}
+function damageGhost(g,dmg,srcRoom){
+  if(g.dead)return;
+  dmg*=1-Math.min(.45,g.equip.armor*.07);
+  g.hp-=dmg;g.hitFx=1;
+  if(g.hp<=0){g.dead=true;G.kills++;burst(g.x,g.y,'#c39bff',52,230,6);sfx.die();
+    floater(g.x,g.y-50,'猎梦者被打散了！','#c39bff',30);}
+}
+function ghostCastSkill(g,room){
+  // 符咒台反制
+  const talis=room?roomBld(room,'talis'):0;
+  const counterChance=Math.min(.8,talis*.3);
+  if(room&&Math.random()<counterChance){
+    g.stunT=Math.max(g.stunT,3);burst(g.x,g.y,'#ff9e7a',30,170,5);
+    floater(g.x,g.y-56,'🧧 符咒反制！鬼被定住','#ffb08a',24);sfx.skill();return true;
+  }
+  return false;
+}
+function killOccupant(occ,byGhost){
+  if(!occ.alive)return;
+  occ.alive=false;occ.state='dead';
+  burst(occ.x,occ.y,'#ff7a7a',42,200,6);sfx.die();
+  const r=occRoom(occ);if(r){r.alive=false;r.doorOpen=true;r.doorHp=0;}
+  if(byGhost)ghostGainXp(byGhost,650);
+  if(G.mode==='chang'){
+    // 伥鬼：死者化身伥鬼帮猎梦者破门（本机玩家可操控自己的伥鬼）
+    const c={idx:occ.idx,name:occ.name,x:occ.x,y:occ.y,face:1,walkPh:0,path:null,pathI:0,atkCd:0,hitFx:0,
+      hp:900+ (byGhost?byGhost.lvl*160:0),maxHp:900+(byGhost?byGhost.lvl*160:0),dead:false,thinkT:0};
+    G.changs.push(c);
+    say(occ.idx===myIdx?'👻 你变成了伥鬼！帮猎梦者破门，灭掉所有人类获胜':'👻 '+occ.name+' 变成了伥鬼！',4.5);
+  }else{
+    say('💀 '+occ.name+' 被抓住了！',4);
+  }
+  checkEnd();
+}
+function checkEnd(){
+  if(G.over||G.state==='win'||G.state==='lose')return;
+  const humansAlive=G.occupants.filter(o=>o.alive).length;
+  const ghostDead=G.ghosts.length>0&&G.ghosts.every(g=>g.dead);
+  const me=G.occupants[myIdx];
+  if(ghostDead){
+    if(G.mode==='chang'&&!me.alive){endGame(false,'猎梦者被打散，你作为伥鬼也消散了');}
+    else endGame(true,'猎梦者被炮台集火打散，全员守夜成功');
+    return;
+  }
+  if(humansAlive===0){endGame(G.mode==='chang'&&!me.alive,'所有人类都被抓住了');return;}
+  if(!me.alive&&G.mode!=='chang'){endGame(false,'你的房门被攻破，鬼冲了进来');return;}
+}
+function endGame(win,why){
+  if(G.over)return;G.over=true;G.state=win?'win':'lose';
+  if(win)G.winWhy=why;else G.loseWhy=why;
+  if(win)sfx.win();else sfx.lose();
+}
+function updateGhost(g,dt){
+  g.hitFx=Math.max(0,g.hitFx-dt*4);
+  if(g.dead)return;
+  if(g.stunT>0){g.stunT-=dt;return;}
+  g.rageCd-=dt;g.shockCd-=dt;g.rageT=Math.max(0,g.rageT-dt);
+  const spd=g.spd*(1+g.equip.spd*.06)*(g.slowT>0?1-g.slowAmt:1)*(g.rageT>0?1.22:1);
+  g.slowT=Math.max(0,g.slowT-dt);g.walkPh+=dt*7;
+  if(g.rootT>0){g.rootT-=dt;return;}
+  // 捡装备掉落
+  for(const d of G.drops){if(!d.taken&&dist(g.x,g.y,d.x,d.y)<46){d.taken=true;g.equip[d.kind]++;
+    floater(g.x,g.y-54,'👻 猎梦者捡到'+({atk:'利爪·攻击+',spd:'疾风靴·移速+',armor:'骨甲·减伤+'})[d.kind],'#ffb08a',22);}}
+  // 低血逃跑回血（原版：躲角落回血）
+  if(g.state!=='retreat'&&g.hp<g.maxHp*.2&&g.retreats<6){
+    // 诱捕网：目标房有网则网住逃跑的鬼
+    const room=G.rooms[g.target];
+    let trapped=false;
+    if(room)for(const b of room.blds.values())if(b.type==='trap'&&b.trapCd<=0){
+      b.trapCd=45;g.rootT=2.6;trapped=true;
+      floater(g.x,g.y-56,'🕸️ 诱捕网网住了猎梦者！','#d8b4ff',24);burst(g.x,g.y,'#d8b4ff',26,150,4);break;}
+    if(!trapped){g.state='retreat';g.path=null;g.retreats++;say('👻 猎梦者残血逃跑，去角落回血了！',3);}
+  }
+  if(g.state==='retreat'){
+    const cx=g.x<MAPW/2?9.5*TILE:19.5*TILE,cy=g.y<MAPH/2?7.5*TILE:21.5*TILE;
+    if(!g.path)setPath(g,Math.floor(cx/TILE),Math.floor(cy/TILE),-2);
+    if(followPath(g,dt,spd*1.3,-2)){
+      g.hp=Math.min(g.maxHp*.58,g.hp+g.maxHp*.05*dt);
+      if(g.hp>=g.maxHp*.58){g.state='hunt';g.path=null;pickTarget(g);say('👻 猎梦者回血完毕，又回来了！',3);}
+    }
+    return;
+  }
+  // 追走廊里的人
+  const corridor=G.occupants.filter(o=>o.alive&&o.state==='walk'&&!roomAtTile(Math.floor(o.x/TILE),Math.floor(o.y/TILE)));
+  if(corridor.length){
+    const prey=corridor.sort((a,b)=>dist(g.x,g.y,a.x,a.y)-dist(g.x,g.y,b.x,b.y))[0];
+    g.state='chase';g.chaseIdx=prey.idx;
+    if(dist(g.x,g.y,prey.x,prey.y)<46){killOccupant(prey,g);pickTarget(g);return;}
+    g.thinkT-=dt;
+    if(g.thinkT<=0||!g.path){g.thinkT=.35;setPath(g,Math.floor(prey.x/TILE),Math.floor(prey.y/TILE),-2);}
+    followPath(g,dt,spd*1.06,-2);return;
+  }
+  if(g.state==='chase'){g.state='hunt';g.path=null;pickTarget(g);}
+  const room=G.rooms[g.target];
+  if(!room||!room.alive||room.owner<0||!G.occupants[room.owner].alive){pickTarget(g);return;}
+  const fx=(room.frontTx+.5)*TILE,fy=(room.frontTy+.5)*TILE;
+  if(dist(g.x,g.y,fx,fy)>26){
+    if(!g.path&&!setPath(g,room.frontTx,room.frontTy,-2)){pickTarget(g);return;}
+    followPath(g,dt,spd,-2);return;
+  }
+  // 敲门
+  g.face=(room.doorTx+.5)*TILE<g.x?-1:1;
+  // 技能：狂暴 / 震撼
+  if(g.rageCd<=0&&g.lvl>=2){g.rageCd=36;
+    if(!ghostCastSkill(g,room)){g.rageT=6;say('🔥 猎梦者狂暴！攻速大涨',2.6);sfx.skill();burst(g.x,g.y,'#ff7a5c',30,180,5);}}
+  if(g.shockCd<=0&&g.lvl>=3){g.shockCd=52;
+    if(!ghostCastSkill(g,room)){
+      say('💥 猎梦者震撼！房门受重击、炮台被震停',2.8);sfx.skill();shake=Math.min(16,shake+10);
+      hurtDoor(room,g.dmg*3.2,g);
+      for(const b of room.blds.values())if(BLD[b.type].turret)b.cd=Math.max(b.cd,2);
+      burst((room.doorTx+.5)*TILE,(room.doorTy+.5)*TILE,'#ff9e7a',36,200,5);
+      if(!room.alive){pickTarget(g);return;}
+    }}
+  const fridgeN=roomBld(room,'fridge');
+  const atkInterval=.85*(g.rageT>0?.55:1)*(1+Math.min(.6,fridgeN*.18));
+  g.atkCd-=dt;
+  if(g.atkCd<=0){
+    g.atkCd=atkInterval;
+    const dmg=g.dmg*(1+g.equip.atk*.09)*(g.rageT>0?1.45:1);
+    ghostGainXp(g,dmg*1.7);
+    hurtDoor(room,dmg,g);
+    burst((room.doorTx+.5)*TILE,(room.doorTy+.5)*TILE,'#ffb84d',10,130,4);
+    if(room.owner===myIdx){shake=Math.min(14,shake+7);sfx.hit();}
+    if(!room.alive)pickTarget(g);
+  }
+}
+function hurtDoor(room,dmg,g){
+  room.lastHitT=G.matchT;room.hitFx=1;
+  if(room.shield>0){const absorbed=Math.min(room.shield,dmg);room.shield-=absorbed;dmg-=absorbed;
+    if(absorbed>0)floater((room.doorTx+.5)*TILE,(room.doorTy)*TILE,'🛡️-'+Math.round(absorbed),'#9ecbff',18);}
+  room.doorHp-=dmg;
+  if(room.doorHp<=0&&room.alive){
+    room.doorHp=0;
+    const occ=G.occupants[room.owner];
+    if(occ)killOccupant(occ,g);
+    if(g)g.hp=Math.min(g.maxHp,g.hp+g.maxHp*.07);
+  }
+}
+/* 伥鬼 AI：跟随猎梦者敲同一扇门；本机玩家的伥鬼由玩家操控 */
+function updateChang(c,dt){
+  if(c.dead)return;
+  c.hitFx=Math.max(0,c.hitFx-dt*4);c.walkPh+=dt*8;
+  if(c.idx===myIdx)return; // 玩家操控，移动在 update 里处理，敲门自动
+  const g=G.ghosts.find(x=>!x.dead);if(!g)return;
+  const room=G.rooms[g.target];
+  let tx=g.x,ty=g.y;
+  if(room&&room.alive&&g.state==='hunt'){tx=(room.frontTx+.5)*TILE+(c.idx%2?44:-44);ty=(room.frontTy+.5)*TILE;}
+  const d=dist(c.x,c.y,tx,ty);
+  if(d>40){
+    c.thinkT-=dt;
+    if(c.thinkT<=0||!c.path){c.thinkT=.5;setPath(c,Math.floor(tx/TILE),Math.floor(ty/TILE),-3);}
+    followPath(c,dt,168,-3);
+  }else if(room&&room.alive&&g.state==='hunt'&&dist(c.x,c.y,(room.frontTx+.5)*TILE,(room.frontTy+.5)*TILE)<110){
+    c.atkCd-=dt;
+    if(c.atkCd<=0){c.atkCd=.95;hurtDoor(room,13+g.lvl*3,g);
+      burst((room.doorTx+.5)*TILE,(room.doorTy+.5)*TILE,'#b48aff',8,110,4);
+      if(room.owner===myIdx)shake=Math.min(12,shake+5);}
+  }
+}
+function changAutoAttack(c,dt){ // 玩家伥鬼靠近门自动敲
+  c.atkCd-=dt;if(c.atkCd>0)return;
+  for(const r of G.rooms){
+    if(!r.alive||r.owner<0)continue;
+    if(dist(c.x,c.y,(r.frontTx+.5)*TILE,(r.frontTy+.5)*TILE)<96){
+      c.atkCd=.9;const g=G.ghosts.find(x=>!x.dead);
+      hurtDoor(r,15+(g?g.lvl*3:0),g);
+      burst((r.doorTx+.5)*TILE,(r.doorTy+.5)*TILE,'#b48aff',10,120,4);sfx.hit();return;
+    }
+  }
+}
+
+/* ===== 建筑运转：炮台射击、产电产金、维修、护盾 ===== */
+function bldDmg(b){return BLD[b.type].dmg*Math.pow(1.62,b.lvl-1);}
+function updateBuildings(dt){
+  for(const r of G.rooms){
+    if(r.owner<0)continue;
+    const occ=G.occupants[r.owner];
+    const ampN=roomBld(r,'amp'),watchN=roomBld(r,'watch');
+    for(const b of r.blds.values()){
+      b.muzzle=Math.max(0,b.muzzle-dt*8);b.pop=Math.min(1,(b.pop||0)+dt*5);b.trapCd=Math.max(0,(b.trapCd||0)-dt);
+      if(!r.alive||!occ.alive)continue;
+      if(b.type==='arcade'&&occ.state==='sleep')occ.power+=arcadePower(b)*dt;
+      else if(b.type==='mine'&&occ.state==='sleep'){occ.gold+=mineGold(b)*dt;occ.earned+=mineGold(b)*dt;}
+      else if(b.type==='repair'&&r.doorHp<r.doorMax)
+        r.doorHp=Math.min(r.doorMax,r.doorHp+r.doorMax*.008*Math.pow(1.5,b.lvl-1)*dt);
+      else if(b.type==='shield'){
+        const cap=r.doorMax*.22*Math.pow(1.4,b.lvl-1);
+        if(G.matchT-r.lastHitT>9)r.shield=Math.min(cap,r.shield+cap*.12*dt);
+      }
+      if(!BLD[b.type].turret)continue;
+      b.cd-=dt;
+      const px=(b.tx+.5)*TILE,py=(b.ty+.5)*TILE,base=BLD[b.type];
+      const range=base.range*(1+Math.min(.6,watchN*.3));
+      let best=null,bd=range,bestChang=null;
+      for(const g of G.ghosts){if(g.dead)continue;const d=dist(px,py,g.x,g.y);if(d<bd){bd=d;best=g;}}
+      if(!best)for(const c of G.changs){if(c.dead)continue;const d=dist(px,py,c.x,c.y);if(d<bd){bd=d;bestChang=c;}}
+      const tgt=best||bestChang;
+      if(tgt)b.angle=Math.atan2(tgt.y-py,tgt.x-px);
+      if(tgt&&b.cd<=0){
+        b.cd=1/(base.rate*(1+Math.min(.7,ampN*.35)));b.muzzle=1;
+        G.projs.push({x:px,y:py,target:tgt,isChang:!best,dmg:bldDmg(b),type:b.type,room:r,spd:b.type==='tesla'?900:640,dead:false});
+        if(dist(px,py,cam.x,cam.y)<720)sfx.shot();
+      }
+    }
+  }
+}
+function updateProjs(dt){
+  for(const pr of G.projs){
+    const g=pr.target;if(g.dead){pr.dead=true;continue;}
+    const d=dist(pr.x,pr.y,g.x,g.y-6);
+    if(d<26){pr.dead=true;
+      if(pr.isChang){g.hp-=pr.dmg;g.hitFx=1;
+        if(g.hp<=0){g.dead=true;burst(g.x,g.y,'#b48aff',34,190,5);say('伥鬼被打散了！',2.5);}}
+      else{
+        if(pr.type==='frost'){g.slowT=1.6;g.slowAmt=.34;}
+        damageGhost(g,pr.dmg,pr.room);
+        const atmN=roomBld(pr.room,'atm');
+        if(atmN>0){const owner=G.occupants[pr.room.owner];if(owner)owner.gold+=pr.dmg*.012*atmN;}
+        if(pr.type==='tesla'){const other=G.ghosts.find(o=>o!==g&&!o.dead&&dist(o.x,o.y,g.x,g.y)<260);
+          if(other){damageGhost(other,pr.dmg*.55,pr.room);G.fx.push({x1:g.x,y1:g.y,x2:other.x,y2:other.y,age:0,color:'#c39bff'});}}
+      }
+      burst(g.x,g.y-6,BLD[pr.type].color,5,90,3);
+      checkEnd();
+    }else{pr.x+=(g.x-pr.x)/d*pr.spd*dt;pr.y+=(g.y-6-pr.y)/d*pr.spd*dt;}
+  }
+  G.projs=G.projs.filter(p=>!p.dead);
+}
+/* ===== AI 住户：抢房、躺床、按发育路线建造（性格差异） ===== */
+function updateAI(o,dt){
+  if(!o.alive||o.state==='dead')return;
+  if(o.state==='walk'){
+    let r=G.rooms[o.targetRoom];
+    if(!r||(r.owner>=0&&r.owner!==o.idx)){
+      const empty=G.rooms.filter(x=>x.owner<0);
+      if(!empty.length)return;
+      // 偏好大房间、远离中心
+      empty.sort((a,b)=>dist(o.x,o.y,(a.bedTx+.5)*TILE,(a.bedTy+.5)*TILE)-dist(o.x,o.y,(b.bedTx+.5)*TILE,(b.bedTy+.5)*TILE));
+      o.targetRoom=empty[0].idx;r=empty[0];o.path=null;
+    }
+    if(!o.path)setPath(o,r.bedTx,r.bedTy+1,o.idx);
+    if(followPath(o,dt,212,o.idx)){
+      if(!trySleep(o))o.path=null;
+    }
+    return;
+  }
+  if(o.state==='sleep'){
+    const r=occRoom(o);if(!r)return;
+    o.thinkT-=dt;
+    if(o.thinkT>0)return;
+    o.thinkT=rnd(1.2,2.4);
+    const ghostHere=G.ghosts.some(g=>!g.dead&&g.target===r.idx);
+    const tiles=freeTiles(r).sort((a,b)=>dist(a[0],a[1],r.doorTx,r.doorTy)-dist(b[0],b[1],r.doorTx,r.doorTy));
+    const turrets=[...r.blds.values()].filter(b=>BLD[b.type].turret);
+    const arcades=roomBld(r,'arcade');
+    // 发育路线（对齐原版攻略顺序）：床→门→炮台铺量→游戏机→维修/矿/高科技
+    if(ghostHere&&r.doorHp<r.doorMax*.45&&o.repairCd<=0){if(actRepair(o))return;}
+    if(r.bedLvl<4&&o.gold>=bedCost(r)*1.1){actBuyBed(o);return;}
+    if(r.doorLvl<3&&o.gold>=doorCost(r).gold){actBuyDoor(o);return;}
+    if(turrets.length<4&&tiles.length&&o.gold>=BLD.gun.gold){actBuild(o,tiles[0][0],tiles[0][1],Math.random()<.25?'frost':'gun');return;}
+    if(r.bedLvl<6&&o.gold>=bedCost(r)){actBuyBed(o);return;}
+    if(arcades<3&&tiles.length&&o.gold>=BLD.arcade.gold+60){const t=tiles[tiles.length-1];actBuild(o,t[0],t[1],'arcade');return;}
+    if(r.doorLvl<7&&canPay(o,doorCost(r))){actBuyDoor(o);return;}
+    if(roomBld(r,'repair')<2&&tiles.length&&o.power>=BLD.repair.power){const t=tiles[tiles.length-1];actBuild(o,t[0],t[1],'repair');return;}
+    if(roomBld(r,'mine')<2&&tiles.length&&o.power>=BLD.mine.power+40){const t=tiles[tiles.length-1];actBuild(o,t[0],t[1],'mine');return;}
+    const specials=['talis','fridge','shield','trap','amp','tesla'];
+    for(const sp of specials){
+      if(roomBld(r,sp)<1&&tiles.length&&canPay(o,{gold:BLD[sp].gold,power:BLD[sp].power+30})){
+        actBuild(o,tiles[0][0],tiles[0][1],sp);return;}
+    }
+    if(turrets.length<9&&tiles.length&&o.gold>=BLD.gun.gold){actBuild(o,tiles[0][0],tiles[0][1],Math.random()<.3?'tesla':'gun');return;}
+    // 升级：优先低级炮台/游戏机（多造低级更省钱，但格子有限时升级）
+    const ups=[...r.blds.values()].filter(b=>b.lvl<6).sort((a,b)=>a.lvl-b.lvl);
+    for(const b of ups){if(canPay(o,bldUpCost(b))){actUpgradeBld(o,b.tx,b.ty);return;}}
+    if(o.gold>=bedCost(r)){actBuyBed(o);return;}
+    if(canPay(o,doorCost(r))){actBuyDoor(o);return;}
+  }
+}
+/* ===== 主更新（房主/单机权威模拟；客人只渲染快照+本地预测移动） ===== */
+function applyLocalInput(occ,dx,dy,dt){
+  if(!occ.alive)return;
+  if(occ.state==='walk'){
+    const m=Math.hypot(dx,dy);
+    if(m>.1){dx/=Math.max(1,m);dy/=Math.max(1,m);occ.face=dx<0?-1:dx>0?1:occ.face;occ.walkPh+=dt*12;
+      moveEntity(occ,dx*242*dt,dy*242*dt,occ.idx);}
+  }
+}
+function update(dt){
+  time+=dt;
+  if(G.msgT>0)G.msgT-=dt;
+  const me=G.occupants[myIdx];
+  if(me){G.dispGold+=(me.gold-G.dispGold)*Math.min(1,dt*10);G.dispPower+=(me.power-G.dispPower)*Math.min(1,dt*10);}
+  shake=Math.max(0,shake-dt*36);flashFx=Math.max(0,flashFx-dt*2.4);
+  for(const r of G.rooms){r.zzz+=dt;r.hitFx=Math.max(0,r.hitFx-dt*4);}
+  for(const p of G.parts){p.age+=dt;p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=260*dt;}
+  G.parts=G.parts.filter(p=>p.age<p.life);
+  for(const f of G.floaters){f.age+=dt;f.y-=42*dt;}
+  G.floaters=G.floaters.filter(f=>f.age<f.life);
+  for(const f of G.fx)f.age+=dt;G.fx=G.fx.filter(f=>f.age<.3);
+  if(G.paused||G.state==='start'||G.state==='win'||G.state==='lose')return;
+  if(NET.role==='guest'){guestUpdate(dt);return;}
+  for(const o of G.occupants)o.repairCd=Math.max(0,o.repairCd-dt);
+  // 本机玩家移动
+  let dx=0,dy=0;
+  if(keys.a||keys.arrowleft)dx-=1;if(keys.d||keys.arrowright)dx+=1;
+  if(keys.w||keys.arrowup)dy-=1;if(keys.s||keys.arrowdown)dy+=1;
+  if(joy.active&&(Math.abs(joy.dx)>.12||Math.abs(joy.dy)>.12)){dx=joy.dx;dy=joy.dy;}
+  const myChang=G.changs.find(c=>c.idx===myIdx&&!c.dead);
+  if(myChang&&!me.alive){
+    const m=Math.hypot(dx,dy);
+    if(m>.1){dx/=Math.max(1,m);dy/=Math.max(1,m);myChang.face=dx<0?-1:dx>0?1:myChang.face;myChang.walkPh+=dt*11;
+      moveEntity(myChang,dx*235*dt,dy*235*dt,-3);}
+    changAutoAttack(myChang,dt);
+  }else applyLocalInput(me,dx,dy,dt);
+  // 客人输入（房主模拟好友）
+  if(NET.role==='host'&&NET.guestInput){
+    const guest=G.occupants[1];
+    applyLocalInput(guest,NET.guestInput.dx||0,NET.guestInput.dy||0,dt);
+  }
+  for(const o of G.occupants)if(o.isAI)updateAI(o,dt);
+  // 躺床产金（原版核心）
+  for(const o of G.occupants){
+    if(o.alive&&o.state==='sleep'){const r=occRoom(o);if(r){const inc=bedIncome(r)*dt;o.gold+=inc;o.earned+=inc;}}
+  }
+  G.phaseT-=dt;
+  if(G.state==='prep'){
+    if(G.phaseT<=0)startNight();
+  }else if(G.state==='night'){
+    G.matchT+=dt;
+    // 装备掉落（走廊角落，猎梦者捡）
+    G.dropT-=dt;
+    if(G.dropT<=0){G.dropT=rnd(65,90);
+      const corners=[[9.5,7.5],[19.5,7.5],[9.5,21.5],[19.5,21.5]];
+      const c=corners[irnd(0,3)];
+      G.drops.push({x:c[0]*TILE,y:c[1]*TILE,kind:['atk','spd','armor'][irnd(0,2)],taken:false});
+      say('🎁 走廊角落刷出了猎梦者装备，别让它捡走太多次',3);
+    }
+    G.drops=G.drops.filter(d=>!d.taken);
+    for(const g of G.ghosts)updateGhost(g,dt);
+    for(const c of G.changs)updateChang(c,dt);
+    G.changs=G.changs.filter(c=>!c.dead||c.idx===myIdx);
+    updateBuildings(dt);updateProjs(dt);
+    checkEnd();
+    if(!G.over&&G.phaseT<=0)endGame(G.occupants[myIdx].alive,'撑满整夜，天亮了');
+  }
+  if(cam.follow){const t=(myChang&&!me.alive)?myChang:me;
+    cam.x+=(t.x-cam.x)*Math.min(1,dt*5);cam.y+=(t.y-cam.y)*Math.min(1,dt*5);}
+  cam.x=clamp(cam.x,W/2-80,MAPW-W/2+80);cam.y=clamp(cam.y,VIEW_H/2-60,MAPH-VIEW_H/2+60);
+  if(NET.role==='host')hostBroadcast(dt);
+}
+
+/* ===== 双人联机：WebRTC P2P 手动信令（复制粘贴交换代码），房主权威模拟 =====
+   说明：联机时用公共 STUN 服务器做 NAT 穿透（仅联机模式联网，单机完全离线）。
+   无服务器：房主生成邀请码→好友粘贴生成应答码→房主粘贴应答码→直连。 */
+const NET={role:'single',pc:null,dc:null,guestInput:{dx:0,dy:0},snapT:0,inputT:0,connected:false,mode:'classic'};
+function netReset(){if(NET.dc)try{NET.dc.close();}catch(e){}if(NET.pc)try{NET.pc.close();}catch(e){}
+  NET.role='single';NET.pc=null;NET.dc=null;NET.connected=false;NET.guestInput={dx:0,dy:0};}
+function encodeCode(obj){return btoa(unescape(encodeURIComponent(JSON.stringify(obj))));}
+function decodeCode(s){return JSON.parse(decodeURIComponent(escape(atob(s.trim()))));}
+function waitIce(pc){return new Promise(res=>{
+  if(pc.iceGatheringState==='complete')return res();
+  const t=setTimeout(res,6000);
+  pc.onicegatheringstatechange=()=>{if(pc.iceGatheringState==='complete'){clearTimeout(t);res();}};
+});}
+function newPC(){
+  const pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'},{urls:'stun:stun.cloudflare.com:3478'},{urls:'stun:stun.miwifi.com:3478'}]});
+  pc.onconnectionstatechange=()=>{
+    if(pc.connectionState==='connected'){NET.connected=true;mpStatus('✅ 已直连！');}
+    if(['disconnected','failed','closed'].includes(pc.connectionState)&&NET.connected){
+      NET.connected=false;say('⚠️ 好友掉线了，AI 接管好友角色',4);
+      if(NET.role==='host'){G.occupants[1].isAI=true;if(G.occupants[1].room<0)G.occupants[1].targetRoom=5;}
+      if(NET.role==='guest')say('⚠️ 与房主断开，画面将停留在最后状态',5);
+    }};
+  return pc;
+}
+function setupDC(dc){
+  NET.dc=dc;
+  dc.onopen=()=>{NET.connected=true;mpStatus('✅ 数据通道已通！');
+    if(NET.role==='host'){hideOverlay();startRun(NET.mode,2);say('👥 好友已加入！30秒抢房',4);}
+    if(NET.role==='guest'){hideOverlay();say('👥 已加入房主的对局，等开局…',4);}};
+  dc.onmessage=ev=>{
+    let m;try{m=JSON.parse(ev.data);}catch(e){return;}
+    if(NET.role==='host'){
+      if(m.t==='input')NET.guestInput={dx:m.dx,dy:m.dy};
+      else if(m.t==='act')guestAction(m);
+    }else if(NET.role==='guest'){
+      if(m.t==='snap')applySnapshot(m.s);
+    }
+  };
+  dc.onclose=()=>{if(NET.connected){NET.connected=false;say('⚠️ 联机通道关闭',4);}};
+}
+async function hostCreate(mode){
+  netReset();NET.role='host';NET.mode=mode;myIdx=0;
+  NET.pc=newPC();setupDC(NET.pc.createDataChannel('game'));
+  const offer=await NET.pc.createOffer();await NET.pc.setLocalDescription(offer);await waitIce(NET.pc);
+  return encodeCode({k:'offer',sdp:NET.pc.localDescription.sdp,mode});
+}
+async function hostAccept(code){
+  const obj=decodeCode(code);
+  if(obj.k!=='answer')throw new Error('这不是应答码');
+  await NET.pc.setRemoteDescription({type:'answer',sdp:obj.sdp});
+}
+async function guestJoin(code){
+  const obj=decodeCode(code);
+  if(obj.k!=='offer')throw new Error('这不是邀请码');
+  netReset();NET.role='guest';NET.mode=obj.mode||'classic';myIdx=1;
+  newGame(NET.mode);G.state='lobby';
+  NET.pc=newPC();
+  NET.pc.ondatachannel=ev=>setupDC(ev.channel);
+  await NET.pc.setRemoteDescription({type:'offer',sdp:obj.sdp});
+  const ans=await NET.pc.createAnswer();await NET.pc.setLocalDescription(ans);await waitIce(NET.pc);
+  return encodeCode({k:'answer',sdp:NET.pc.localDescription.sdp});
+}
+function guestAction(m){
+  const guest=G.occupants[1];if(!guest||!guest.alive)return;
+  if(m.a==='sleep')trySleep(guest);
+  else if(m.a==='getup')getUp(guest);
+  else if(m.a==='door')actBuyDoor(guest);
+  else if(m.a==='bed')actBuyBed(guest);
+  else if(m.a==='repair')actRepair(guest);
+  else if(m.a==='build')actBuild(guest,m.tx,m.ty,m.btype);
+  else if(m.a==='upgrade')actUpgradeBld(guest,m.tx,m.ty);
+  else if(m.a==='sell')actSellBld(guest,m.tx,m.ty);
+}
+function sendAction(a,extra){
+  if(NET.role==='guest'&&NET.dc&&NET.dc.readyState==='open')
+    NET.dc.send(JSON.stringify(Object.assign({t:'act',a},extra||{})));
+}
+function localAction(a,extra){
+  // 本机动作入口：单机/房主直接执行，客人发给房主
+  if(NET.role==='guest'){sendAction(a,extra);return;}
+  const me=G.occupants[myIdx];
+  if(a==='sleep')trySleep(me);else if(a==='getup')getUp(me);
+  else if(a==='door')actBuyDoor(me);else if(a==='bed')actBuyBed(me);
+  else if(a==='repair')actRepair(me);
+  else if(a==='build')actBuild(me,extra.tx,extra.ty,extra.btype);
+  else if(a==='upgrade')actUpgradeBld(me,extra.tx,extra.ty);
+  else if(a==='sell')actSellBld(me,extra.tx,extra.ty);
+}
+function snapshot(){
+  return{state:G.state,mode:G.mode,phaseT:G.phaseT,matchT:G.matchT,msg:G.msg,msgT:G.msgT,
+    loseWhy:G.loseWhy,winWhy:G.winWhy,over:G.over,kills:G.kills,
+    occ:G.occupants.map(o=>[Math.round(o.x),Math.round(o.y),o.state,o.room,o.alive?1:0,Math.round(o.gold),Math.round(o.power*10)/10,o.face,o.name]),
+    rooms:G.rooms.map(r=>[r.owner,r.alive?1:0,r.doorLvl,Math.round(r.doorHp),r.doorMax,r.bedLvl,r.doorOpen?1:0,Math.round(r.shield),
+      [...r.blds.values()].map(b=>[b.tx,b.ty,b.type,b.lvl,Math.round(b.angle*100)/100,b.muzzle>0?1:0])]),
+    ghosts:G.ghosts.map(g=>[Math.round(g.x),Math.round(g.y),Math.round(g.hp),g.maxHp,g.lvl,g.target,g.state,g.rageT>0?1:0,g.stunT>0?1:0,g.face,g.dead?1:0]),
+    changs:G.changs.map(c=>[c.idx,Math.round(c.x),Math.round(c.y),Math.round(c.hp),c.maxHp,c.dead?1:0,c.face]),
+    drops:G.drops.map(d=>[Math.round(d.x),Math.round(d.y),d.kind]),
+    projs:G.projs.slice(0,80).map(p=>[Math.round(p.x),Math.round(p.y),p.type])};
+}
+function hostBroadcast(dt){
+  NET.snapT-=dt;
+  if(NET.snapT>0||!NET.dc||NET.dc.readyState!=='open')return;
+  NET.snapT=.1; // 10Hz 快照
+  try{NET.dc.send(JSON.stringify({t:'snap',s:snapshot()}));}catch(e){}
+}
+function applySnapshot(s){
+  if(G.state==='lobby'||!G.rooms.length||G.mode!==s.mode)newGame(s.mode);
+  G.state=s.state;G.phaseT=s.phaseT;G.matchT=s.matchT;G.msg=s.msg;G.msgT=s.msgT;
+  G.loseWhy=s.loseWhy;G.winWhy=s.winWhy;G.over=s.over;G.kills=s.kills;
+  s.occ.forEach((a,i)=>{const o=G.occupants[i];if(!o)return;
+    o.tx=a[0];o.ty=a[1];o.state=a[2];o.room=a[3];o.alive=!!a[4];o.gold=a[5];o.power=a[6];o.face=a[7];o.name=a[8];
+    if(o.x===undefined||Math.hypot(o.x-o.tx,o.y-o.ty)>TILE*3){o.x=o.tx;o.y=o.ty;}});
+  s.rooms.forEach((a,i)=>{const r=G.rooms[i];if(!r)return;
+    r.owner=a[0];r.alive=!!a[1];r.doorLvl=a[2];r.doorHp=a[3];r.doorMax=a[4];r.bedLvl=a[5];r.doorOpen=!!a[6];r.shield=a[7];
+    const nb=new Map();
+    for(const[tx,ty,type,lvl,angle,muz]of a[8]){
+      const k=tileKey(tx,ty),old=r.blds.get(k);
+      nb.set(k,{type,lvl,tx,ty,angle,muzzle:muz,cd:0,pop:old?old.pop:0,trapCd:0});
+    }
+    r.blds=nb;});
+  G.ghosts=s.ghosts.map(a=>({x:a[0],y:a[1],hp:a[2],maxHp:a[3],lvl:a[4],target:a[5],state:a[6],rageT:a[7]?1:0,stunT:a[8]?1:0,face:a[9],dead:!!a[10],walkPh:time*7,hitFx:0,equip:{atk:0,spd:0,armor:0}}));
+  G.changs=s.changs.map(a=>({idx:a[0],x:a[1],y:a[2],hp:a[3],maxHp:a[4],dead:!!a[5],face:a[6],walkPh:time*8,hitFx:0,atkCd:0}));
+  G.drops=s.drops.map(a=>({x:a[0],y:a[1],kind:a[2],taken:false}));
+  G.projs=s.projs.map(a=>({x:a[0],y:a[1],type:a[2],dead:false}));
+}
+function guestUpdate(dt){
+  // 插值到快照位置 + 发送输入
+  for(const o of G.occupants){
+    if(o.tx!==undefined){const k=Math.min(1,dt*14);o.x+=(o.tx-o.x)*k;o.y+=(o.ty-o.y)*k;
+      if(Math.hypot(o.tx-o.x,o.ty-o.y)>4)o.walkPh+=dt*12;}
+  }
+  NET.inputT-=dt;
+  if(NET.inputT<=0&&NET.dc&&NET.dc.readyState==='open'){
+    NET.inputT=.08;
+    let dx=0,dy=0;
+    if(keys.a||keys.arrowleft)dx-=1;if(keys.d||keys.arrowright)dx+=1;
+    if(keys.w||keys.arrowup)dy-=1;if(keys.s||keys.arrowdown)dy+=1;
+    if(joy.active&&(Math.abs(joy.dx)>.12||Math.abs(joy.dy)>.12)){dx=joy.dx;dy=joy.dy;}
+    try{NET.dc.send(JSON.stringify({t:'input',dx,dy}));}catch(e){}
+  }
+  const me=G.occupants[myIdx];
+  const myChang=G.changs.find(c=>c.idx===myIdx&&!c.dead);
+  if(cam.follow){const t=(myChang&&me&&!me.alive)?myChang:me;
+    if(t){cam.x+=(t.x-cam.x)*Math.min(1,dt*5);cam.y+=(t.y-cam.y)*Math.min(1,dt*5);}}
+  cam.x=clamp(cam.x,W/2-80,MAPW-W/2+80);cam.y=clamp(cam.y,VIEW_H/2-60,MAPH-VIEW_H/2+60);
+}
+
+/* ===== 渲染 ===== */
+function w2s(x,y){return[x-cam.x+W/2,y-cam.y+VIEW_Y+VIEW_H/2];}
+function shade(hex,amt){const n=parseInt(hex.slice(1),16);
+  const r=clamp((n>>16)+amt,0,255),g=clamp(((n>>8)&255)+amt,0,255),b=clamp((n&255)+amt,0,255);
+  return '#'+((r<<16)|(g<<8)|b).toString(16).padStart(6,'0');}
+function drawWorld(){
+  const night=G.state==='night';
+  ctx.save();ctx.beginPath();ctx.rect(0,VIEW_Y,W,VIEW_H);ctx.clip();
+  if(shake>0)ctx.translate(rnd(-shake,shake),rnd(-shake,shake));
+  ctx.fillStyle=night?'#20243e':'#363d63';ctx.fillRect(0,VIEW_Y,W,VIEW_H);
+  const x0=Math.max(0,Math.floor((cam.x-W/2)/TILE)-1),x1=Math.min(COLS-1,Math.ceil((cam.x+W/2)/TILE)+1);
+  const y0=Math.max(0,Math.floor((cam.y-VIEW_H/2)/TILE)-1),y1=Math.min(ROWS-1,Math.ceil((cam.y+VIEW_H/2)/TILE)+1);
+  for(let ty=y0;ty<=y1;ty++)for(let tx=x0;tx<=x1;tx++){
+    const[sx,sy]=w2s(tx*TILE,ty*TILE),r=roomAtTile(tx,ty);
+    if(!r){
+      ctx.fillStyle=(tx+ty)%2?(night?'#242946':'#3c4268'):(night?'#20243c':'#353b5e');
+      ctx.fillRect(sx,sy,TILE,TILE);
+      if(tx===9||tx===10||tx===19||tx===20||ty===7||ty===14||ty===21){
+        ctx.fillStyle=night?'rgba(122,44,58,.45)':'rgba(150,58,72,.5)';ctx.fillRect(sx+7,sy+7,TILE-14,TILE-14);}
+    }else if(!isWallTile(tx,ty)&&!(tx===r.doorTx&&ty===r.doorTy)){
+      ctx.fillStyle=(tx+ty)%2?r.floor:shade(r.floor,-14);ctx.fillRect(sx,sy,TILE,TILE);
+      ctx.strokeStyle='rgba(0,0,0,.16)';ctx.lineWidth=1;ctx.strokeRect(sx+.5,sy+.5,TILE-1,TILE-1);
+      const k=tileKey(tx,ty);
+      if(r.blocked.has(k)){
+        ctx.fillStyle='#5d4630';rr(sx+7,sy+12,TILE-14,TILE-20,6);ctx.fill();
+        ctx.fillStyle='#7a5c3e';rr(sx+11,sy+8,TILE-22,16,5);ctx.fill();txt('📦',sx+TILE/2,sy+TILE/2+4,25,'#fff');
+      }else if(r.owner===myIdx&&G.sel&&G.sel.tx===tx&&G.sel.ty===ty){
+        ctx.strokeStyle='#ffd94d';ctx.lineWidth=4;ctx.strokeRect(sx+3,sy+3,TILE-6,TILE-6);
+      }else if(r.owner===myIdx&&!r.blds.has(k)&&k!==tileKey(r.bedTx,r.bedTy)){
+        ctx.strokeStyle='rgba(255,217,77,.32)';ctx.lineWidth=2;ctx.setLineDash([6,6]);
+        ctx.strokeRect(sx+5,sy+5,TILE-10,TILE-10);ctx.setLineDash([]);
+        txt('+',sx+TILE/2,sy+TILE/2,25,'rgba(255,217,77,.55)');
+      }
+    }
+  }
+  for(const r of G.rooms){
+    const[rx,ry]=w2s(r.x0*TILE,r.y0*TILE);
+    if(rx>W||ry>VIEW_Y+VIEW_H||rx+r.w*TILE<0||ry+r.h*TILE<VIEW_Y)continue;
+    const[bx,by]=w2s(r.bedTx*TILE,r.bedTy*TILE);
+    ctx.fillStyle='#6b4a2f';rr(bx+3,by+6,TILE-6,TILE-10,8);ctx.fill();
+    ctx.fillStyle=r.owner===myIdx?'#4da3ff':'#8fa3c7';rr(bx+7,by+16,TILE-14,TILE-24,7);ctx.fill();
+    ctx.fillStyle='#fff';rr(bx+11,by+9,TILE-22,15,6);ctx.fill();
+    if(r.bedLvl>1)txt('Lv'+r.bedLvl,bx+TILE/2,by+TILE-3,15,'#ffe89a');
+    const occ=r.owner>=0?G.occupants[r.owner]:null;
+    const label=r.label+' · '+(occ?occ.name:'空房')+' · '+(freeTiles(r).length+r.blds.size)+'格';
+    ctx.font='bold 18px "PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.fillStyle='rgba(10,12,26,.62)';rr(rx+10,ry+8,ctx.measureText(label).width+28,29,14);ctx.fill();
+    txt(label,rx+17,ry+23,18,r.owner===myIdx?'#ffd94d':occ?(occ.alive?'#dfe8ff':'#ff8a8a'):'#9fb0d8','left');
+    if(occ&&occ.alive&&occ.state==='sleep'){
+      const zz=Math.sin(r.zzz*2.2)*4;txt('Z',bx+TILE-4,by+2+zz,19,'#bcd2ff');txt('z',bx+TILE+7,by-12-zz,14,'#8fb0e8');}
+    if(occ&&!occ.alive&&G.mode!=='chang')txt('💀',rx+r.w*TILE/2,ry+r.h*TILE/2,38,'#fff');
+    for(let ty=r.y0;ty<r.y0+r.h;ty++)for(let tx=r.x0;tx<r.x0+r.w;tx++){
+      if(!isWallTile(tx,ty))continue;
+      const[sx,sy]=w2s(tx*TILE,ty*TILE);
+      ctx.fillStyle=r.wall;ctx.fillRect(sx,sy,TILE,TILE);
+      ctx.fillStyle=shade(r.wall,26);ctx.fillRect(sx,sy,TILE,9);
+      ctx.fillStyle='rgba(0,0,0,.25)';ctx.fillRect(sx,sy+TILE-7,TILE,7);
+    }
+    drawDoor(r);
+    for(const b of r.blds.values())drawBld(b,r);
+  }
+  for(const d of G.drops){const[sx,sy]=w2s(d.x,d.y);
+    ctx.fillStyle='rgba(255,176,138,.25)';ctx.beginPath();ctx.arc(sx,sy,30+Math.sin(time*4)*4,0,7);ctx.fill();
+    txt(d.kind==='atk'?'🗡️':d.kind==='spd'?'👟':'🛡️',sx,sy,30,'#fff');}
+  for(const o of G.occupants)if(o.alive&&o.state!=='sleep')drawPerson(o);
+  for(const o of G.occupants)if(o.alive&&o.state==='sleep')drawSleeper(o);
+  for(const c of G.changs)if(!c.dead)drawChang(c);
+  for(const g of G.ghosts)if(!g.dead)drawGhost(g);
+  for(const p of G.projs){const[sx,sy]=w2s(p.x,p.y);
+    ctx.fillStyle=BLD[p.type].color;ctx.beginPath();ctx.arc(sx,sy,p.type==='tesla'?6:4.5,0,7);ctx.fill();}
+  for(const f of G.fx){const[x1,y1]=w2s(f.x1,f.y1),[x2,y2]=w2s(f.x2,f.y2);
+    ctx.strokeStyle=f.color;ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(x1,y1);
+    ctx.lineTo((x1+x2)/2+rnd(-16,16),(y1+y2)/2+rnd(-16,16));ctx.lineTo(x2,y2);ctx.stroke();}
+  for(const p of G.parts){const[sx,sy]=w2s(p.x,p.y);
+    ctx.globalAlpha=1-p.age/p.life;ctx.fillStyle=p.color;ctx.beginPath();ctx.arc(sx,sy,p.size,0,7);ctx.fill();}
+  ctx.globalAlpha=1;
+  for(const f of G.floaters){const[sx,sy]=w2s(f.x,f.y);
+    ctx.globalAlpha=1-f.age/f.life;txt(f.t,sx,sy,f.size,f.color);}
+  ctx.globalAlpha=1;
+  if(night){const grd=ctx.createRadialGradient(W/2,VIEW_Y+VIEW_H/2,240,W/2,VIEW_Y+VIEW_H/2,640);
+    grd.addColorStop(0,'rgba(4,6,20,0)');grd.addColorStop(1,'rgba(4,6,20,.5)');
+    ctx.fillStyle=grd;ctx.fillRect(0,VIEW_Y,W,VIEW_H);}
+  if(flashFx>0){ctx.fillStyle='rgba(255,250,220,'+(flashFx*.5)+')';ctx.fillRect(0,VIEW_Y,W,VIEW_H);}
+  ctx.restore();
+}
+function drawDoor(r){
+  const[sx,sy]=w2s(r.doorTx*TILE,r.doorTy*TILE);
+  const steel=r.doorLvl>5;
+  ctx.fillStyle=r.doorOpen?'rgba(0,0,0,.35)':(steel?'#5a6b84':'#7a5230');
+  rr(sx+4,sy+2,TILE-8,TILE-4,6);ctx.fill();
+  if(!r.doorOpen){
+    ctx.strokeStyle=steel?'#aebfd8':'#4d3319';ctx.lineWidth=3;
+    ctx.strokeRect(sx+10,sy+8,TILE-20,TILE-16);
+    ctx.fillStyle='#ffd94d';ctx.beginPath();ctx.arc(sx+TILE-16,sy+TILE/2,4,0,7);ctx.fill();
+    const frac=clamp(r.doorHp/r.doorMax,0,1);
+    if(frac<.55){ctx.strokeStyle='rgba(20,10,5,.8)';ctx.lineWidth=2;ctx.beginPath();
+      ctx.moveTo(sx+16,sy+8);ctx.lineTo(sx+30,sy+30);ctx.lineTo(sx+22,sy+52);ctx.stroke();}
+    if(frac<.28){ctx.beginPath();ctx.moveTo(sx+46,sy+6);ctx.lineTo(sx+38,sy+34);ctx.lineTo(sx+50,sy+56);ctx.stroke();}
+    if(r.shield>1){ctx.strokeStyle='rgba(140,200,255,.85)';ctx.lineWidth=3;
+      rr(sx+1,sy-1,TILE-2,TILE+2,9);ctx.stroke();}
+    if(r.owner>=0){
+      ctx.fillStyle='rgba(0,0,0,.55)';rr(sx-8,sy-24,TILE+16,17,8);ctx.fill();
+      ctx.fillStyle=frac>.5?'#7dd87d':frac>.25?'#ffb84d':'#ff7a7a';
+      rr(sx-5,sy-21,(TILE+10)*frac,11,5);ctx.fill();
+      txt((steel?'钢':'铁')+r.doorLvl,sx+TILE/2,sy-15,13,'#fff');
+    }
+  }
+}
+function drawBld(b,r){
+  const[sx,sy]=w2s(b.tx*TILE,b.ty*TILE),cx=sx+TILE/2,cy=sy+TILE/2,base=BLD[b.type];
+  const pop=b.pop===undefined?1:b.pop,sc=.6+.4*pop;
+  ctx.save();ctx.translate(cx,cy);ctx.scale(sc,sc);
+  ctx.fillStyle='rgba(0,0,0,.3)';ctx.beginPath();ctx.ellipse(0,22,24,8,0,0,7);ctx.fill();
+  ctx.fillStyle=shade(base.color,-55);rr(-23,-6,46,30,8);ctx.fill();
+  ctx.fillStyle=base.color;rr(-23,-14,46,16,8);ctx.fill();
+  if(base.turret){
+    ctx.save();ctx.rotate(b.angle||0);
+    ctx.fillStyle='#2c3350';rr(6,-5,26,10,4);ctx.fill();
+    if(b.type==='gun'){rr(6,-10,22,6,3);ctx.fill();}
+    if(b.muzzle>0){ctx.fillStyle='#ffe89a';ctx.beginPath();ctx.arc(36,0,9*b.muzzle,0,7);ctx.fill();}
+    ctx.restore();
+    ctx.fillStyle=shade(base.color,30);ctx.beginPath();ctx.arc(0,-8,13,0,7);ctx.fill();
+  }
+  txt(base.icon,0,base.turret?8:-4,base.turret?20:30,'#fff');
+  ctx.restore();
+  if(b.lvl>1)txt('Lv'+b.lvl,cx,sy+TILE-7,15,'#ffe89a');
+}
+function drawPerson(o){
+  const[sx,sy]=w2s(o.x,o.y),bob=Math.abs(Math.sin(o.walkPh))*4,leg=Math.sin(o.walkPh)*9;
+  ctx.fillStyle='rgba(0,0,0,.3)';ctx.beginPath();ctx.ellipse(sx,sy+26,19,7,0,0,7);ctx.fill();
+  ctx.strokeStyle='#2c3350';ctx.lineWidth=8;ctx.lineCap='round';
+  ctx.beginPath();ctx.moveTo(sx-6,sy+12-bob);ctx.lineTo(sx-6+leg,sy+26);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(sx+6,sy+12-bob);ctx.lineTo(sx+6-leg,sy+26);ctx.stroke();
+  ctx.fillStyle=o.shirt;rr(sx-15,sy-14-bob,30,30,10);ctx.fill();
+  ctx.fillStyle=o.skin;ctx.beginPath();ctx.arc(sx,sy-26-bob,14,0,7);ctx.fill();
+  ctx.fillStyle=o.hair;ctx.beginPath();ctx.arc(sx,sy-31-bob,14,Math.PI,0);ctx.fill();
+  ctx.fillStyle='#222';ctx.beginPath();ctx.arc(sx+o.face*5,sy-25-bob,2.2,0,7);ctx.fill();
+  if(o.idx===myIdx){ctx.strokeStyle='#ffd94d';ctx.lineWidth=3;ctx.beginPath();ctx.arc(sx,sy-4,30+Math.sin(time*5)*2,0,7);ctx.stroke();}
+  txt(o.name,sx,sy-52-bob,17,o.idx===myIdx?'#ffd94d':'#dfe8ff');
+}
+function drawSleeper(o){
+  const r=occRoom(o);if(!r)return;
+  const[sx,sy]=w2s(o.x,o.y);
+  ctx.fillStyle=o.skin;ctx.beginPath();ctx.arc(sx-8,sy-8,11,0,7);ctx.fill();
+  ctx.fillStyle=o.hair;ctx.beginPath();ctx.arc(sx-8,sy-12,11,Math.PI,0);ctx.fill();
+  ctx.strokeStyle='#5a4632';ctx.lineWidth=2;
+  ctx.beginPath();ctx.arc(sx-12,sy-7,3.4,.2,Math.PI-.2);ctx.stroke();
+  ctx.beginPath();ctx.arc(sx-3,sy-7,3.4,.2,Math.PI-.2);ctx.stroke();
+}
+function drawGhost(g){
+  const[sx,sy]=w2s(g.x,g.y),bob=Math.sin(g.walkPh)*5;
+  ctx.fillStyle='rgba(160,120,255,.22)';ctx.beginPath();ctx.arc(sx,sy-6+bob,44,0,7);ctx.fill();
+  ctx.fillStyle=g.hitFx>0?'#ffffff':(g.rageT>0?'#e8d8ff':'#cfd6ff');
+  ctx.beginPath();ctx.arc(sx,sy-22+bob,25,Math.PI,0);
+  ctx.lineTo(sx+25,sy+18+bob);
+  for(let i=0;i<4;i++){ctx.lineTo(sx+25-(i*2+1)*6.25,sy+8+bob);ctx.lineTo(sx+25-(i*2+2)*6.25,sy+18+bob);}
+  ctx.closePath();ctx.fill();
+  const eye=g.rageT>0?'#ff2e2e':'#1c1440';
+  ctx.fillStyle=eye;
+  ctx.beginPath();ctx.ellipse(sx-9,sy-24+bob,4.4,7,0,0,7);ctx.fill();
+  ctx.beginPath();ctx.ellipse(sx+9,sy-24+bob,4.4,7,0,0,7);ctx.fill();
+  ctx.beginPath();ctx.ellipse(sx,sy-8+bob,6,8.5,0,0,7);ctx.fill();
+  ctx.fillStyle='#fff';
+  ctx.beginPath();ctx.moveTo(sx-5,sy-14+bob);ctx.lineTo(sx-2,sy-7+bob);ctx.lineTo(sx+1,sy-14+bob);ctx.fill();
+  ctx.beginPath();ctx.moveTo(sx+2,sy-14+bob);ctx.lineTo(sx+5,sy-7+bob);ctx.lineTo(sx+8,sy-14+bob);ctx.fill();
+  if(g.stunT>0||g.rootT>0)txt('💫',sx,sy-58+bob,26,'#fff');
+  // 血条+等级
+  const frac=clamp(g.hp/g.maxHp,0,1);
+  ctx.fillStyle='rgba(0,0,0,.55)';rr(sx-42,sy-72+bob,84,15,7);ctx.fill();
+  ctx.fillStyle='#ff5c7a';rr(sx-39,sy-69+bob,78*frac,9,4);ctx.fill();
+  txt('猎梦者 Lv'+g.lvl,sx,sy-84+bob,16,'#ffb8c8');
+}
+function drawChang(c){
+  const[sx,sy]=w2s(c.x,c.y),bob=Math.sin(c.walkPh)*4;
+  ctx.fillStyle='rgba(150,100,255,.2)';ctx.beginPath();ctx.arc(sx,sy-4+bob,34,0,7);ctx.fill();
+  ctx.fillStyle=c.hitFx>0?'#fff':'#b48aff';
+  ctx.beginPath();ctx.arc(sx,sy-16+bob,19,Math.PI,0);ctx.lineTo(sx+19,sy+14+bob);
+  for(let i=0;i<3;i++){ctx.lineTo(sx+19-(i*2+1)*6.3,sy+6+bob);ctx.lineTo(sx+19-(i*2+2)*6.3,sy+14+bob);}
+  ctx.closePath();ctx.fill();
+  ctx.fillStyle='#241040';
+  ctx.beginPath();ctx.ellipse(sx-7,sy-18+bob,3.4,5.4,0,0,7);ctx.fill();
+  ctx.beginPath();ctx.ellipse(sx+7,sy-18+bob,3.4,5.4,0,0,7);ctx.fill();
+  const frac=clamp(c.hp/c.maxHp,0,1);
+  ctx.fillStyle='rgba(0,0,0,.55)';rr(sx-30,sy-52+bob,60,11,5);ctx.fill();
+  ctx.fillStyle='#b48aff';rr(sx-28,sy-50+bob,56*frac,7,3);ctx.fill();
+  txt('伥鬼·'+(G.occupants[c.idx]?G.occupants[c.idx].name:''),sx,sy-62+bob,15,c.idx===myIdx?'#ffd94d':'#d8c2ff');
+}
+function drawMinimap(){
+  const mw=150,mh=140,mx=W-mw-14,my=VIEW_Y+12,sx=mw/MAPW,sy=mh/MAPH;
+  ctx.fillStyle='rgba(10,13,30,.72)';rr(mx-5,my-5,mw+10,mh+10,12);ctx.fill();
+  for(const r of G.rooms){
+    ctx.fillStyle=r.owner===myIdx?'#ffd94d':r.owner>=0?(r.alive?'#5a6b9e':'#3a2c3c'):'#2c3350';
+    ctx.fillRect(mx+r.x0*TILE*sx,my+r.y0*TILE*sy,r.w*TILE*sx,r.h*TILE*sy);}
+  for(const g of G.ghosts)if(!g.dead){ctx.fillStyle='#ff2e4d';ctx.beginPath();ctx.arc(mx+g.x*sx,my+g.y*sy,5,0,7);ctx.fill();}
+  for(const c of G.changs)if(!c.dead){ctx.fillStyle='#b48aff';ctx.beginPath();ctx.arc(mx+c.x*sx,my+c.y*sy,4,0,7);ctx.fill();}
+  const me=G.occupants[myIdx];
+  if(me&&me.alive){ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(mx+me.x*sx,my+me.y*sy,4.5,0,7);ctx.fill();}
+}
+function drawGhostArrows(){
+  for(const g of G.ghosts){if(g.dead)continue;
+    const[sx,sy]=w2s(g.x,g.y);
+    if(sx>40&&sx<W-40&&sy>VIEW_Y+40&&sy<VIEW_Y+VIEW_H-40)continue;
+    const ax=clamp(sx,44,W-44),ay=clamp(sy,VIEW_Y+44,VIEW_Y+VIEW_H-44);
+    const ang=Math.atan2(sy-ay,sx-ax);
+    ctx.save();ctx.translate(ax,ay);ctx.rotate(ang);
+    ctx.fillStyle='rgba(255,46,77,.9)';ctx.beginPath();ctx.moveTo(20,0);ctx.lineTo(-8,-13);ctx.lineTo(-8,13);ctx.closePath();ctx.fill();
+    ctx.restore();txt('👻',ax,ay-26,24,'#fff');}
+}
+
+function btn(x,y,w,h,label,sub,opts){
+  opts=opts||{};
+  buttons.push({x,y,w,h,fn:opts.fn,disabled:opts.disabled});
+  ctx.fillStyle=opts.disabled?'#232847':(opts.color||'#2c3560');
+  rr(x,y,w,h,14);ctx.fill();
+  ctx.strokeStyle=opts.glow?'#ffd94d':'#454f82';ctx.lineWidth=opts.glow?3:2;rr(x,y,w,h,14);ctx.stroke();
+  txt(label,x+w/2,y+(sub?h/2-13:h/2),opts.size||21,opts.disabled?'#6b76a3':'#fff');
+  if(sub)txt(sub,x+w/2,y+h/2+17,16,opts.subColor||'#ffd94d');
+}
+function fmtTime(s){s=Math.max(0,Math.ceil(s));return ((s/60)|0)+':'+String(s%60).padStart(2,'0');}
+function drawHUD(){
+  ctx.fillStyle='#12172e';ctx.fillRect(0,0,W,VIEW_Y);
+  const me=G.occupants[myIdx];
+  txt('🪙 '+Math.floor(G.dispGold),22,34,27,'#ffd94d','left');
+  txt('⚡ '+Math.floor(G.dispPower),22,74,24,'#8be0ff','left');
+  const r=myRoom();
+  if(r&&me.alive)txt('收入 '+(me.state==='sleep'?bedIncome(r).toFixed(0):'0')+'/秒 · '+r.label+'房',150,74,18,'#9fb0d8','left');
+  const phase=G.state==='prep'?'🏃 抢房 '+fmtTime(G.phaseT):G.state==='night'?'🌙 守夜 '+fmtTime(G.phaseT):'';
+  txt(phase,W/2,34,26,G.state==='prep'?'#7dd87d':'#ffb8c8');
+  txt((G.mode==='chang'?'伥鬼模式':'经典模式')+(NET.role==='host'?' · 房主':NET.role==='guest'?' · 联机中':''),W/2,74,17,'#9fb0d8');
+  const alive=G.occupants.filter(o=>o.alive).length;
+  txt('存活 '+alive+'/6',W-22,34,21,'#dfe8ff','right');
+  btn(W-118,56,44,40,muted?'🔇':'🔊',null,{size:19,fn:()=>{muted=!muted;}});
+  btn(W-64,56,44,40,G.paused?'▶️':'⏸️',null,{size:19,fn:()=>{if(NET.role==='single')G.paused=!G.paused;}});
+  if(G.msgT>0){
+    ctx.font='bold 21px "PingFang SC","Microsoft YaHei",sans-serif';
+    const wdt=Math.min(W-36,ctx.measureText(G.msg).width+44);
+    ctx.fillStyle='rgba(10,13,30,.85)';rr((W-wdt)/2,VIEW_Y+VIEW_H-58,wdt,44,22);ctx.fill();
+    ctx.strokeStyle='#454f82';ctx.lineWidth=2;rr((W-wdt)/2,VIEW_Y+VIEW_H-58,wdt,44,22);ctx.stroke();
+    txt(G.msg,W/2,VIEW_Y+VIEW_H-36,21,'#ffe9b0');
+  }
+}
+function drawPanel(){
+  ctx.fillStyle='#12172e';ctx.fillRect(0,PANEL_Y,W,H-PANEL_Y);
+  const me=G.occupants[myIdx],r=myRoom();
+  const myChang=G.changs.find(c=>c.idx===myIdx&&!c.dead);
+  if(myChang&&!me.alive){
+    txt('👻 你是伥鬼：摇杆移动，靠近房门自动敲门',W/2,PANEL_Y+44,23,'#d8c2ff');
+    txt('灭掉所有人类获胜；猎梦者死了你也消散',W/2,PANEL_Y+84,19,'#9fb0d8');
+    drawJoystick();return;
+  }
+  if(!r||!me.alive){
+    txt(me.alive?'🏃 跑进空房，走到床边点「上床」占房':'💀 你已被淘汰',W/2,PANEL_Y+40,23,'#ffe9b0');
+    btn(200,PANEL_Y+74,320,72,'🛏️ 上床占房','躺床才产金币',{color:'#3d5afe',fn:()=>localAction('sleep')});
+    drawJoystick();return;
+  }
+  // 选中地板格 → 建造菜单（两行建筑卡）
+  if(G.sel){
+    const k=tileKey(G.sel.tx,G.sel.ty),b=r.blds.get(k);
+    if(b){
+      const up=bldUpCost(b);
+      txt(BLD[b.type].icon+' '+BLD[b.type].name+' Lv'+b.lvl+' · '+BLD[b.type].desc,W/2,PANEL_Y+30,22,'#fff');
+      btn(30,PANEL_Y+56,300,76,'⬆️ 升级',b.lvl>=8?'已满级':costText(up),{disabled:b.lvl>=8||!canPay(me,up),fn:()=>localAction('upgrade',{tx:G.sel.tx,ty:G.sel.ty})});
+      btn(350,PANEL_Y+56,170,76,'🗑️ 拆除','返还一半金',{fn:()=>{localAction('sell',{tx:G.sel.tx,ty:G.sel.ty});G.sel=null;}});
+      btn(540,PANEL_Y+56,150,76,'✖ 关闭',null,{fn:()=>G.sel=null});
+      return;
+    }
+    txt('选择建筑（点卡片建造）',W/2,PANEL_Y+26,20,'#9fb0d8');
+    const cw=92,ch=100,gap=7,x0=(W-(cw*7+gap*6))/2;
+    BLD_ORDER.forEach((type,i)=>{
+      const col=i%7,row=(i/7)|0,x=x0+col*(cw+gap),y=PANEL_Y+48+row*(ch+gap);
+      const c={gold:BLD[type].gold,power:BLD[type].power},afford=canPay(me,c);
+      buttons.push({x,y,w:cw,h:ch,fn:()=>{localAction('build',{tx:G.sel.tx,ty:G.sel.ty,btype:type});if(NET.role!=='guest')G.sel=null;},disabled:!afford});
+      ctx.fillStyle=afford?'#2c3560':'#1d2242';rr(x,y,cw,ch,12);ctx.fill();
+      ctx.strokeStyle=afford?'#454f82':'#2c3350';ctx.lineWidth=2;rr(x,y,cw,ch,12);ctx.stroke();
+      txt(BLD[type].icon,x+cw/2,y+30,32,'#fff');
+      txt(BLD[type].name,x+cw/2,y+60,17,afford?'#fff':'#6b76a3');
+      txt(costText(c),x+cw/2,y+84,15,afford?'#ffd94d':'#ff8a8a');
+    });
+    btn(W-96,PANEL_Y+48+2*(ch+gap),76,44,'✖',null,{fn:()=>G.sel=null});
+    return;
+  }
+  // 默认面板：门/床/维修/起床
+  const dc=doorCost(r);
+  btn(24,PANEL_Y+24,210,92,'🚪 '+doorName(r)+' Lv'+r.doorLvl,'升级回满 · '+costText(dc),
+    {disabled:!canPay(me,dc),glow:r.doorHp<r.doorMax*.4,fn:()=>localAction('door')});
+  btn(250,PANEL_Y+24,210,92,'🛏️ 床铺 Lv'+r.bedLvl,bedIncome(r).toFixed(0)+'金/秒 · 🪙'+bedCost(r),
+    {disabled:me.gold<bedCost(r),fn:()=>localAction('bed')});
+  btn(476,PANEL_Y+24,220,92,'🔧 手动维修',me.repairCd>0?'冷却 '+Math.ceil(me.repairCd)+'秒':'回30%门血 · 🪙'+Math.round(40+r.doorLvl*18),
+    {disabled:me.repairCd>0||r.doorHp>=r.doorMax-1,fn:()=>localAction('repair')});
+  btn(24,PANEL_Y+132,330,64,me.state==='sleep'?'🚶 下床活动':'🛏️ 回床睡觉',me.state==='sleep'?'下床不产金':'躺床产金',
+    {fn:()=>localAction(me.state==='sleep'?'getup':'sleep')});
+  btn(370,PANEL_Y+132,326,64,'🏗️ 点地板格建造','炮台/游戏机/维修台/矿…',{fn:()=>say('点你房间里的虚线地板格',2.5)});
+  txt('门血 '+Math.ceil(r.doorHp)+'/'+r.doorMax+(r.shield>1?' · 护盾 '+Math.ceil(r.shield):''),W/2,PANEL_Y+232,19,'#9fb0d8');
+  drawJoystick();
+}
+function drawJoystick(){
+  const cx=110,cy=PANEL_Y+252;
+  ctx.fillStyle='rgba(255,255,255,.07)';ctx.beginPath();ctx.arc(cx,cy,62,0,7);ctx.fill();
+  ctx.strokeStyle='rgba(255,255,255,.18)';ctx.lineWidth=2;ctx.beginPath();ctx.arc(cx,cy,62,0,7);ctx.stroke();
+  const kx=cx+(joy.active?joy.dx*38:0),ky=cy+(joy.active?joy.dy*38:0);
+  ctx.fillStyle='rgba(255,255,255,.28)';ctx.beginPath();ctx.arc(kx,ky,27,0,7);ctx.fill();
+  txt('移动',cx,cy+82,16,'#6b76a3');
+}
+function drawStart(){
+  ctx.fillStyle=lg(0,0,0,H,[[0,'#141a38'],[.6,'#0e1226'],[1,'#090c1a']]);ctx.fillRect(0,0,W,H);
+  for(let i=0;i<70;i++){ctx.fillStyle='rgba(255,255,255,'+(.25+((i*37)%10)/18)+')';
+    ctx.beginPath();ctx.arc((i*97)%W,(i*173)%620,1.8,0,7);ctx.fill();}
+  ctx.fillStyle='#f4ecd8';ctx.beginPath();ctx.arc(596,128,46,0,7);ctx.fill();
+  ctx.fillStyle='#141a38';ctx.beginPath();ctx.arc(618,114,40,0,7);ctx.fill();
+  txt('👻',W/2,190,96,'#fff');
+  txt('宿舍守夜人',W/2,292,64,'#fff');
+  txt('跑房占床 · 躺平发育 · 建炮台守门',W/2,348,24,'#9fb0d8');
+  const lines=['🏃 开局30秒跑进空房关门上床，走廊里会被抓',
+    '🛏️ 躺床产金币，游戏机产电力，地板格建建筑',
+    '🔫 炮台/维修台/矿/符咒/冰箱/诱捕网…13种建筑',
+    '👻 猎梦者打门升级、会狂暴震撼、残血逃跑回血',
+    '🏆 打散猎梦者或撑满整夜获胜，门破淘汰'];
+  lines.forEach((l,i)=>txt(l,W/2,420+i*42,22,'#c9d4f5'));
+  btn(110,660,500,84,'▶️ 单人经典模式','你 + 5名AI住户 vs 猎梦者',{color:'#3d5afe',size:26,fn:()=>{netReset();myIdx=0;startRun('classic',1);}});
+  btn(110,762,500,84,'👻 单人伥鬼模式','死后变伥鬼反打队友',{color:'#5e3d9e',size:26,fn:()=>{netReset();myIdx=0;startRun('chang',1);}});
+  btn(110,864,242,84,'👥 双人联机','创建房间(房主)',{color:'#1f7a5c',size:24,fn:()=>showHostMenu()});
+  btn(368,864,242,84,'🔗 加入好友','粘贴邀请码',{color:'#1f7a5c',size:24,fn:()=>showJoinMenu()});
+  txt('联机：WebRTC直连，复制粘贴交换代码，无需服务器',W/2,992,18,'#6b76a3');
+  txt('操作：摇杆/WASD移动 · 拖动屏幕看地图 · 点地板格建造',W/2,1032,18,'#6b76a3');
+}
+function drawEnd(){
+  drawWorld();drawHUD();
+  ctx.fillStyle='rgba(6,8,18,.78)';ctx.fillRect(0,0,W,H);
+  txt(G.state==='win'?'🏆':'💀',W/2,330,100,'#fff');
+  txt(G.state==='win'?'守夜成功！':'守夜失败',W/2,440,56,G.state==='win'?'#ffd94d':'#ff8a8a');
+  txt(G.state==='win'?G.winWhy:G.loseWhy,W/2,500,24,'#c9d4f5');
+  const me=G.occupants[myIdx],alive=G.occupants.filter(o=>o.alive).length;
+  const rows=[['存活住户',alive+' / 6'],['守夜时长',fmtTime(G.matchT)],
+    ['总收入','🪙 '+Math.round(me?me.earned:0)],['建造建筑',(me?me.built:0)+' 座'],
+    ['猎梦者等级','Lv'+(G.ghosts[0]?G.ghosts[0].lvl:1)]];
+  rows.forEach((r,i)=>{txt(r[0],W/2-130,580+i*48,23,'#9fb0d8','right');txt(r[1],W/2+130,580+i*48,23,'#fff','left');});
+  btn(110,860,500,84,'🔁 再来一局',null,{color:'#3d5afe',size:26,fn:()=>{
+    if(NET.role==='host'&&NET.connected){startRun(NET.mode,2);}
+    else if(NET.role==='guest'){say('等房主开新局…',3);}
+    else startRun(G.mode,1);}});
+  btn(110,962,500,72,'🏠 回主菜单',null,{fn:()=>{netReset();myIdx=0;newGame('classic');}});
+}
+function draw(){
+  buttons=[];
+  ctx.clearRect(0,0,W,H);
+  if(G.state==='start'){drawStart();return;}
+  if(G.state==='lobby'){ctx.fillStyle='#0e1226';ctx.fillRect(0,0,W,H);
+    txt('👥 已加入好友的对局',W/2,520,34,'#fff');txt('等房主开始，画面会自动同步…',W/2,580,23,'#9fb0d8');return;}
+  if(G.state==='win'||G.state==='lose'){drawEnd();return;}
+  drawWorld();drawGhostArrows();drawMinimap();drawHUD();drawPanel();
+  if(G.paused){ctx.fillStyle='rgba(6,8,18,.6)';ctx.fillRect(0,VIEW_Y,W,VIEW_H);
+    txt('⏸️ 已暂停',W/2,VIEW_Y+VIEW_H/2,44,'#fff');}
+}
+/* ===== 联机菜单（DOM 覆盖层，便于复制粘贴代码） ===== */
+const overlay=document.getElementById('overlay'),card=document.getElementById('card');
+function showOverlay(html){card.innerHTML=html;overlay.style.display='flex';}
+function hideOverlay(){overlay.style.display='none';}
+function mpStatus(s){const el=document.getElementById('mpStatus');if(el)el.textContent=s;}
+function showHostMenu(){
+  showOverlay(`<h2>👥 双人联机 · 创建房间</h2>
+  <p>你是房主。选模式后生成邀请码，发给好友（微信粘贴即可）；好友会回你一串应答码，粘回来就直连开局。</p>
+  <div class="row"><button id="hClassic">经典模式</button><button id="hChang" class="ghost2">伥鬼模式</button></div>
+  <p id="mpStatus"></p>
+  <textarea id="codeOut" readonly placeholder="邀请码会生成在这里"></textarea>
+  <button id="copyBtn" class="ghost2">📋 复制邀请码</button>
+  <p>好友的应答码粘贴到下面：</p>
+  <textarea id="codeIn" placeholder="粘贴好友发来的应答码"></textarea>
+  <button id="acceptBtn">✅ 连接并开局</button>
+  <button id="cancelBtn" class="ghost2">取消</button>`);
+  const gen=async mode=>{mpStatus('生成邀请码中…');
+    try{const code=await hostCreate(mode);document.getElementById('codeOut').value=code;
+      mpStatus('邀请码已生成，发给好友；等他回应急码');}
+    catch(e){mpStatus('生成失败：'+e.message);}};
+  document.getElementById('hClassic').onclick=()=>gen('classic');
+  document.getElementById('hChang').onclick=()=>gen('chang');
+  document.getElementById('copyBtn').onclick=async()=>{
+    const v=document.getElementById('codeOut').value;
+    try{await navigator.clipboard.writeText(v);mpStatus('已复制，去发给好友吧');}
+    catch(e){document.getElementById('codeOut').select();mpStatus('自动复制失败，长按文本手动复制');}};
+  document.getElementById('acceptBtn').onclick=async()=>{
+    try{mpStatus('连接中…');await hostAccept(document.getElementById('codeIn').value);}
+    catch(e){mpStatus('连接失败：'+e.message+'（检查应答码是否完整）');}};
+  document.getElementById('cancelBtn').onclick=()=>{netReset();myIdx=0;hideOverlay();};
+}
+function showJoinMenu(){
+  showOverlay(`<h2>🔗 双人联机 · 加入好友</h2>
+  <p>把房主发来的邀请码粘贴到下面，生成应答码后发回给房主，他粘贴后就直连开局。</p>
+  <textarea id="codeIn" placeholder="粘贴房主的邀请码"></textarea>
+  <button id="joinBtn">生成应答码</button>
+  <p id="mpStatus"></p>
+  <textarea id="codeOut" readonly placeholder="应答码会生成在这里"></textarea>
+  <button id="copyBtn" class="ghost2">📋 复制应答码</button>
+  <button id="cancelBtn" class="ghost2">取消</button>`);
+  document.getElementById('joinBtn').onclick=async()=>{
+    try{mpStatus('生成应答码中…');
+      const code=await guestJoin(document.getElementById('codeIn').value);
+      document.getElementById('codeOut').value=code;
+      mpStatus('应答码已生成，发回给房主，等他连接开局');}
+    catch(e){mpStatus('失败：'+e.message+'（检查邀请码是否完整）');}};
+  document.getElementById('copyBtn').onclick=async()=>{
+    const v=document.getElementById('codeOut').value;
+    try{await navigator.clipboard.writeText(v);mpStatus('已复制，去发给房主吧');}
+    catch(e){document.getElementById('codeOut').select();mpStatus('自动复制失败，长按文本手动复制');}};
+  document.getElementById('cancelBtn').onclick=()=>{netReset();myIdx=0;newGame('classic');hideOverlay();};
+}
+/* ===== 输入 ===== */
+let dragCam=null,downPos=null;
+function canvasPos(ev){
+  const rect=cv.getBoundingClientRect();
+  return{x:(ev.clientX-rect.left)/rect.width*W,y:(ev.clientY-rect.top)/rect.height*H};
+}
+cv.addEventListener('pointerdown',ev=>{
+  audio();
+  const p=canvasPos(ev);downPos={...p,t:performance.now()};
+  // 摇杆区
+  if(p.y>PANEL_Y&&dist(p.x,p.y,110,PANEL_Y+252)<95&&G.state!=='start'){
+    joy={active:true,id:ev.pointerId,ox:110,oy:PANEL_Y+252,dx:0,dy:0};return;
+  }
+  if(p.y>=VIEW_Y&&p.y<VIEW_Y+VIEW_H&&G.state!=='start')
+    dragCam={id:ev.pointerId,sx:p.x,sy:p.y,camX:cam.x,camY:cam.y,moved:false};
+});
+cv.addEventListener('pointermove',ev=>{
+  const p=canvasPos(ev);
+  if(joy.active&&ev.pointerId===joy.id){
+    let dx=(p.x-joy.ox)/46,dy=(p.y-joy.oy)/46;const m=Math.hypot(dx,dy);
+    if(m>1){dx/=m;dy/=m;}joy.dx=dx;joy.dy=dy;return;
+  }
+  if(dragCam&&ev.pointerId===dragCam.id){
+    const dx=p.x-dragCam.sx,dy=p.y-dragCam.sy;
+    if(Math.hypot(dx,dy)>14){dragCam.moved=true;cam.follow=false;
+      cam.x=dragCam.camX-dx;cam.y=dragCam.camY-dy;}
+  }
+});
+cv.addEventListener('pointerup',ev=>{
+  const p=canvasPos(ev);
+  if(joy.active&&ev.pointerId===joy.id){joy.active=false;joy.dx=0;joy.dy=0;return;}
+  const wasDrag=dragCam&&dragCam.moved;dragCam=null;
+  if(wasDrag)return;
+  // 按钮
+  for(let i=buttons.length-1;i>=0;i--){const b=buttons[i];
+    if(p.x>=b.x&&p.x<=b.x+b.w&&p.y>=b.y&&p.y<=b.y+b.h){
+      if(!b.disabled&&b.fn)b.fn();return;}}
+  // 点地图：选自己房间地板格
+  if(p.y>=VIEW_Y&&p.y<VIEW_Y+VIEW_H&&(G.state==='prep'||G.state==='night')){
+    const wx=p.x-W/2+cam.x,wy=p.y-(VIEW_Y+VIEW_H/2)+cam.y;
+    const tx=Math.floor(wx/TILE),ty=Math.floor(wy/TILE),r=myRoom();
+    if(r&&tx>r.x0&&tx<r.x0+r.w-1&&ty>r.y0&&ty<r.y0+r.h-1&&!r.blocked.has(tileKey(tx,ty))&&!(tx===r.bedTx&&ty===r.bedTy)){
+      G.sel={tx,ty};sfx.coin();
+    }else if(downPos&&performance.now()-downPos.t<260){
+      cam.follow=true; // 点空地回正跟随
+    }
+  }
+});
+cv.addEventListener('dblclick',()=>{cam.follow=true;});
+addEventListener('keydown',ev=>{
+  keys[ev.key.toLowerCase()]=true;
+  if(ev.key===' '){ev.preventDefault();if(NET.role==='single')G.paused=!G.paused;}
+  if(ev.key.toLowerCase()==='e')localAction(G.occupants[myIdx].state==='sleep'?'getup':'sleep');
+  if(ev.key.toLowerCase()==='f')cam.follow=true;
+});
+addEventListener('keyup',ev=>{keys[ev.key.toLowerCase()]=false;});
+/* 调试/测试钩子（无头测试用，不影响游玩） */
+window.__game={get G(){return G;},get NET(){return NET;},startRun,hostCreate,hostAccept,guestJoin,
+  setMyIdx(i){myIdx=i;},get myIdx(){return myIdx;},localAction,snapshot,update,draw};;
+let lastT=performance.now();
+function frame(now){
+  let dt=Math.min(.05,(now-lastT)/1000);lastT=now;
+  if(G.state!=='start'&&G.state!=='lobby')update(dt*(G.speed||1));
+  else{time+=dt;if(G.msgT>0)G.msgT-=dt;}
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script></body></html>
